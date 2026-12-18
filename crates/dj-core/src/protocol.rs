@@ -51,6 +51,7 @@ pub enum Stem {
 /// - `eq_low` / `eq_mid` / `eq_high`: dB, -40 (kill) .. +6
 /// - `filter`: -1 (full low-pass) .. 0 (off) .. +1 (full high-pass)
 /// - `stem_vocals` / `stem_drums` / `stem_inst`: stem level, 0..1
+///   (the original file plays while all three are at 1; any lower level blends over to the stems)
 /// - `echo_wet`: beat-synced echo send, 0..1
 /// - `echo_feedback`: 0..0.95
 /// - `tempo`: pitch fader in percent, -50..+50

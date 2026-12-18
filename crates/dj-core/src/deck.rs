@@ -115,6 +115,8 @@ pub struct Deck {
 
     pub params: ChannelParams,
     pub echo_beats: f64,
+    /// 0 = the original file is playing, 1 = the stems are.
+    stem_blend: f32,
 
     eq: IsolatorEq,
     filter: DjFilter,
@@ -130,6 +132,11 @@ pub struct Deck {
 }
 
 const DECLICK_SECONDS: f32 = 0.004;
+/// Blend time between the original file and the stems: long enough to hide the small
+/// differences between them, short enough that muting a stem still feels instant.
+const STEM_BLEND_SECONDS: f32 = 0.02;
+/// Stem levels at or above this count as 100%.
+const STEM_FULL: f32 = 0.9995;
 
 impl Deck {
     pub fn new(id: DeckId, sr: u32) -> Self {
@@ -155,6 +162,7 @@ impl Deck {
             loop_in: None,
             params: ChannelParams::default(),
             echo_beats: 0.75,
+            stem_blend: 0.0,
             eq: IsolatorEq::new(srf),
             filter: DjFilter::new(srf),
             echo: Echo::new(srf, 4.0),
@@ -243,6 +251,7 @@ impl Deck {
         self.jog_pending = 0.0;
         self.sync_correction = 0.0;
         self.params.stems = [Smoothed::new(1.0); 3];
+        self.stem_blend = 0.0;
         self.wsola.reset();
         self.eq.reset();
     }
@@ -363,12 +372,30 @@ impl Deck {
 
     // ---------------------------------------------------------------- rendering
 
-    /// Read the (stem-mixed, loop-mapped) source at an integer frame.
+    /// Separation is never perfect, so the original file plays whenever every stem is at
+    /// 100%, and the stems only while at least one is turned down. Moves the blend between
+    /// the two by one block and returns its (start, end).
+    fn step_stem_blend(&mut self, frames: usize) -> (f32, f32) {
+        let start = self.stem_blend;
+        let full = |s: &Smoothed| s.target >= STEM_FULL && s.current >= STEM_FULL;
+        let target = if self.stems.is_some() && !self.params.stems.iter().all(full) { 1.0 } else { 0.0 };
+        let max_step = if self.playing {
+            frames as f32 / (STEM_BLEND_SECONDS * self.sr as f32)
+        } else {
+            1.0 // Nothing is audible: be ready before playback starts.
+        };
+        self.stem_blend += (target - start).clamp(-max_step, max_step);
+        (start, self.stem_blend)
+    }
+
+    /// Read the loop-mapped source at an integer frame: the original file, the stem mix,
+    /// or a blend of both. The two are in phase, so a linear blend keeps the level steady.
     #[inline]
     fn read_source(
         audio: &TrackBuffers,
         stems: Option<&StemBuffers>,
         stem_gains: [f32; 3],
+        stem_blend: f32,
         loop_map: Option<(i64, i64)>,
         i: i64,
     ) -> Frame {
@@ -379,21 +406,20 @@ impl Deck {
                 i = start + (i - start).rem_euclid(len);
             }
         }
-        match stems {
-            Some(s) => {
-                let mut out = [0.0f32; 2];
-                for (k, buf) in s.stems.iter().enumerate() {
-                    let g = stem_gains[k] * s.gain;
-                    if g > 0.0001 {
-                        let f = buf.frame(i);
-                        out[0] += f[0] * g;
-                        out[1] += f[1] * g;
-                    }
-                }
-                out
+        let Some(s) = stems.filter(|_| stem_blend > 0.0) else {
+            return audio.main.frame(i);
+        };
+        let dry = 1.0 - stem_blend;
+        let mut out = if dry > 0.0 { audio.main.frame(i).map(|x| x * dry) } else { [0.0; 2] };
+        for (k, buf) in s.stems.iter().enumerate() {
+            let g = stem_gains[k] * s.gain * stem_blend;
+            if g > 0.0001 {
+                let f = buf.frame(i);
+                out[0] += f[0] * g;
+                out[1] += f[1] * g;
             }
-            None => audio.main.frame(i),
         }
+        out
     }
 
     /// Render `out.len()` frames, *adding* into `out`. `xf` is the crossfader gain
@@ -420,7 +446,7 @@ impl Deck {
             p.stems[1].step(smooth_coeff),
             p.stems[2].step(smooth_coeff),
         ];
-        let stems_neutral = stem_ramp.iter().all(|(a, b)| (a - 1.0).abs() < 1e-4 && (b - 1.0).abs() < 1e-4);
+        let stem_blend = self.step_stem_blend(n);
 
         let trim_g = (db_to_gain(trim.0), db_to_gain(trim.1));
         self.filter.set(if filt.abs() < 0.02 { 0.0 } else { filt });
@@ -435,7 +461,7 @@ impl Deck {
         }
 
         let audio = self.audio.clone();
-        let stems = if stems_neutral { None } else { self.stems.clone() };
+        let stems = self.stems.clone();
         let frames_total = self.frames();
         let base_rate = self.base_rate() + self.sync_correction;
         let declick_step = 1.0 / (DECLICK_SECONDS * self.sr as f32);
@@ -461,7 +487,8 @@ impl Deck {
                         .map(|l| (l.start.round() as i64, l.end.round() as i64));
                     let stem_ref = stems.as_deref();
                     let stem_gains = stem_ramp.map(|g| lerp(g, t));
-                    let reader = |i: i64| Self::read_source(audio, stem_ref, stem_gains, loop_map, i);
+                    let blend = lerp(stem_blend, t);
+                    let reader = |i: i64| Self::read_source(audio, stem_ref, stem_gains, blend, loop_map, i);
 
                     let use_wsola = self.keylock && (rate - 1.0).abs() > 0.0005;
                     if use_wsola != self.wsola_active {

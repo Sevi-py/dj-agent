@@ -38,6 +38,11 @@ If the session disappears during a job, the job is retried once on a new session
 as the track when the DJ engine decodes it, so its beatgrid fits them. If a stem would clip, all
 three are turned down by the same amount (`gain` in `stems.json`), which keeps their balance.
 
+Separation always costs a little quality, so the deck plays the original file while all three stems
+are at 100%. Turning any stem down blends over to the stems within 20 ms, and returning all of them to
+100% blends back to the original. This happens in the engine, so it works the same for the UI, the API,
+ramps and scheduled commands.
+
 Results are in `<data>/stems/<track_id>/`: `vocals`, `drums` and `inst` as `.ogg` or `.flac`, plus
 `stems.json` with the models, sample rate, durations and format.
 

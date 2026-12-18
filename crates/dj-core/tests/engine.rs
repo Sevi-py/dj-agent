@@ -270,6 +270,70 @@ fn killing_all_stems_silences_the_deck() {
     assert!(peak(&run(&mut e, 0.2)) < 0.001);
 }
 
+/// With every stem at 100% the original file plays. Lowering any stem blends over to the
+/// stems and raising it back blends to the original, without a jump either way.
+#[test]
+fn original_plays_at_full_stems_and_blends_without_clicks() {
+    // Different levels make it obvious which source is audible.
+    const ORIGINAL: f32 = 0.5;
+    const STEMS: f32 = 0.3;
+    let stems = || {
+        let stem = || pcm(120.0, |_| STEMS / 3.0);
+        Arc::new(StemBuffers { stems: [stem(), stem(), stem()], gain: 1.0 })
+    };
+    let vocals = Param::StemVocals { deck: A };
+    let set = |value| Command::SetParam { param: vocals, value };
+    let ramp = |to| Command::Ramp {
+        param: vocals,
+        to,
+        duration: Duration::Seconds { value: 0.2 },
+        curve: Curve::Linear,
+    };
+    let toggle = || Command::ToggleStem { deck: A, stem: Stem::Vocals };
+    // `from` is the sample just before the change, where a hard cut would show.
+    let step = |from: f32, x: &[f32]| {
+        x.iter().fold((from, 0.0f32), |(prev, worst), v| (*v, worst.max((v - prev).abs()))).1
+    };
+    let settled = |x: &[f32], expected: f32| x[x.len() - 4800..].iter().all(|v| (v - expected).abs() < 5e-4);
+
+    for tempo in [0.0, 4.0] {
+        // The same paths a fader, a button and the agent use.
+        for (down, up, level) in [(set(0.97), set(1.0), 0.97), (toggle(), toggle(), 0.0), (ramp(0.4), ramp(1.0), 0.4)] {
+            let mut e = Engine::new(SR);
+            load(&mut e, A, 120.0, 0.0, |_| ORIGINAL);
+            assert!(e.install_stems(A, "A", stems()));
+            ok(&mut e, Command::SetParam { param: Param::MasterVolume, value: 1.0 });
+            ok(&mut e, Command::SetParam { param: Param::Tempo { deck: A }, value: tempo });
+            ok(&mut e, Command::Play { deck: A });
+            let case = format!("tempo {tempo}, {down:?}");
+            assert!(settled(&run(&mut e, 0.5), ORIGINAL), "{case}: not the original at 100%");
+
+            ok(&mut e, down);
+            let out = run(&mut e, 0.5);
+            assert!(step(ORIGINAL, &out) < 0.002, "{case}: jump of {} on the way to the stems", step(ORIGINAL, &out));
+            assert!(settled(&out, STEMS * (2.0 + level) / 3.0), "{case}: stems not playing, {:?}", out.last());
+
+            let before = *out.last().unwrap();
+            ok(&mut e, up);
+            let out = run(&mut e, 0.5);
+            assert!(step(before, &out) < 0.002, "{case}: jump of {} on the way back", step(before, &out));
+            assert!(settled(&out, ORIGINAL), "{case}: original not restored, {:?}", out.last());
+        }
+    }
+
+    // Stems that arrive mid-track while a stem is already turned down blend in too.
+    let mut e = Engine::new(SR);
+    load(&mut e, A, 120.0, 0.0, |_| ORIGINAL);
+    ok(&mut e, Command::SetParam { param: Param::MasterVolume, value: 1.0 });
+    ok(&mut e, set(0.0));
+    ok(&mut e, Command::Play { deck: A });
+    assert!(settled(&run(&mut e, 0.5), ORIGINAL));
+    assert!(e.install_stems(A, "A", stems()));
+    let out = run(&mut e, 0.5);
+    assert!(step(ORIGINAL, &out) < 0.002, "jump of {} when stems arrive", step(ORIGINAL, &out));
+    assert!(settled(&out, STEMS * 2.0 / 3.0));
+}
+
 /// Worst case: both decks time-stretched, stem-mixed, filtered and echoing.
 #[test]
 fn renders_much_faster_than_real_time() {
