@@ -18,7 +18,10 @@ pub struct DeckFacts {
     pub jumping: bool,
     pub loading: bool,
     pub beat: f64,
-    pub time_to_plan: bool,
+    /// At its current tempo.
+    pub seconds_left: f64,
+    /// Stopped because the song is over.
+    pub ended: bool,
 }
 
 pub struct Facts {
@@ -39,7 +42,8 @@ impl Facts {
                     playing: d.playing,
                     jumping: d.is_jumping(),
                     loading: d.loading,
-                    time_to_plan: (d.secs(d.frames()) - d.secs(d.pos)) / d.base_rate() > turn::LEAD_SECONDS,
+                    seconds_left: d.secs(d.frames() - d.pos) / d.base_rate(),
+                    ended: d.has_track() && !d.playing && d.pos >= d.frames() - 2.0,
                     beat: if d.has_track() { d.beat() } else { 0.0 },
                 }
             }),
@@ -160,6 +164,7 @@ pub fn view(app: &App, shown: Option<&mut Vec<u64>>) -> Value {
         "user_loaded_track_id": user_load.map(|(_, id)| id),
         "transitions": transitions,
         "skip_to_transition": i.skip,
+        "preview_held_for_next_plan": i.held.is_some(),
     });
     tidy(&mut v);
     v
@@ -172,13 +177,14 @@ pub fn timing(app: &App) -> Value {
         (engine.peek(), engine.performance_elapsed())
     };
     let i = app.agent.inner.lock();
+    let lead = i.pace.lead(turn::Mode::Transition);
     let clock = |d: &DeckState| {
         let left = (d.duration - d.position).max(0.0) / (1.0 + d.tempo as f64 / 100.0).max(0.01);
         json!({
             "playing": d.playing, "position_seconds": d.position, "beat": d.beat,
             "effective_bpm": d.bpm, "duration_seconds": d.duration, "seconds_left": left,
-            "seconds_to_request_new_plan": (left - turn::LEAD_SECONDS).max(0.0),
-            "has_planning_time": left > turn::LEAD_SECONDS,
+            "seconds_to_request_new_plan": (left - lead).max(0.0),
+            "has_planning_time": left > lead,
         })
     };
     let next = i.queue.first().map(|p| {
@@ -193,7 +199,8 @@ pub fn timing(app: &App) -> Value {
     });
     let mut time = json!({
         "a":clock(&state.decks[0]), "b":clock(&state.decks[1]), "next":next,
-        "new_plan_lead_seconds": turn::LEAD_SECONDS,
+        "new_plan_lead_seconds": lead,
+        "long_plan_lead_seconds": i.pace.lead(turn::Mode::Mashup),
         "minimum_review_seconds": turn::MIN_LEAD_SECONDS,
     });
     tidy(&mut time);

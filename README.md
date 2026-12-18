@@ -37,7 +37,7 @@ For frontend work, keep the server running and use `bun run dev` in `apps/web` (
 Set `OPENROUTER_API_KEY` in the server environment and install FFmpeg with libmp3lame.
 In **Chat**, ask for a set such as “Make a nice house set.” The DJ picks and plays
 the opener. You can also start a track manually. **Continuous** starts on,
-chooses songs and plans up to two transitions ahead. Send a message at any time to
+chooses songs and plans two transitions ahead, or three for a bigger idea such as a mashup. Send a message at any time to
 steer the set. Moving a control interrupts planning. Disable Continuous for manual mixing.
 
 Try “Mash up two tracks for most of a song, swapping the drums under the vocal”

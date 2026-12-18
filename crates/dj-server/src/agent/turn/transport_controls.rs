@@ -81,17 +81,34 @@ pub(super) fn call(app: &Arc<App>, epoch: u64, name: &str, args: &str) -> Result
     }
 }
 
-/// Run the waiting skip for the transition that was just armed. `None` if there is none. A
-/// one-time skip is used up even if it fails. The result says why.
+/// Run the waiting skip for the transition that was just armed, unless it is held. `None` if there
+/// is none. A one-time skip is used up even if it fails. The result says why.
 pub(super) fn after_approval(engine: &mut Engine, i: &mut Inner) -> Option<Value> {
     let wanted = i.skip?;
     let p = i.queue.first().filter(|p| p.armed)?;
+    if i.held == Some(p.id) && i.queue.len() < 2 {
+        return Some(json!({
+            "skipped": false,
+            "held": "the song plays on until the next plan is ready or this turn ends",
+        }));
+    }
     let mut done = skip_to(engine, p, wanted.seconds_before).unwrap_or_else(failed);
     done["repeat"] = json!(wanted.repeat);
     if !wanted.repeat {
         i.skip = None;
     }
     Some(done)
+}
+
+/// Run a skip that was held for the plan after it. If the mix began on its own there's nothing left
+/// to skip, and a one-time request stays for the next.
+pub(super) fn release(engine: &mut Engine, i: &mut Inner) -> Option<Value> {
+    let id = i.held.take()?;
+    let p = i.queue.first().filter(|p| p.id == id && p.armed)?;
+    if !engine.performance_active() || p.started(engine) {
+        return None;
+    }
+    after_approval(engine, i)
 }
 
 fn seek(engine: &mut Engine, i: &Inner, a: SeekSong) -> Result<Value, String> {
@@ -143,6 +160,8 @@ fn playing(engine: &Engine, i: &Inner) -> Result<DeckId, String> {
 }
 
 fn skip(engine: &mut Engine, i: &mut Inner, a: SkipToTransition) -> Result<Value, String> {
+    // A direct request beats a hold.
+    i.held = None;
     if a.off {
         return Ok(json!({ "off": true, "was_set": i.skip.take().is_some() }));
     }

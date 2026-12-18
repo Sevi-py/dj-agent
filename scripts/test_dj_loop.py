@@ -117,7 +117,7 @@ class Router(BaseHTTPRequestHandler):
             assert tools == {"submit_transition", "preview_alignment", "check_timing"}
             task = json.loads(messages[1]["content"])
             assert "shortlist" not in task and "seconds_left" in task["now"]["decks"]["a"]
-            assert task["earliest_start_beat"] >= 88
+            assert task["earliest_start_beat"] >= (88 if task["playing_now"] else 32)
             assert task["timing"]["new_plan_lead_seconds"] >= 45
             assert task["window"]["matched"] and task["mode"] == "transition"
             clips = [p["input_audio"] for p in messages[-1]["content"] if p["type"] == "input_audio"]

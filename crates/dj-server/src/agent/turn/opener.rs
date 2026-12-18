@@ -1,7 +1,7 @@
 //! Getting a set started on idle decks: load, set a channel fader and play the opener.
 //!
-//! Everything here needs an unanswered user message and silent, unplanned decks. Starting a song
-//! uses that message up, so neither this turn nor a retry of it can start the music again.
+//! Everything here needs silent, unplanned decks and an unanswered user message, or a continuous set
+//! that ran out of music. Starting a song uses that up, so neither this turn nor a retry of it can start the music again.
 
 use std::sync::Arc;
 
@@ -77,8 +77,8 @@ fn ready(app: &App, engine: &Engine, i: &Inner, epoch: u64) -> Result<(), String
         "a song is playing; only planned transitions may change the decks now"
     } else if i.touched {
         "the user took over the decks after the request"
-    } else if !i.reply_due {
-        "this only works once, in reply to a user message"
+    } else if !i.may_start() {
+        "this only works once, in reply to a user message or after the music ran out"
     } else if facts.decks.iter().any(|d| d.loading) {
         "a song is still loading"
     } else if facts.performing || facts.mixing || !i.queue.is_empty() {
@@ -216,5 +216,6 @@ fn settle(engine: &mut Engine, i: &mut Inner, deck: DeckId, volume: Option<f32>,
     // An interrupted or failed turn runs again while a reply is due. It must not restart a song
     // that the user has stopped since.
     i.reply_due = false;
+    i.ran_out = false;
     Ok(())
 }

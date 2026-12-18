@@ -1,4 +1,5 @@
-//! The AI DJ. One conductor task owns the conversation and up to two planned transitions.
+//! The AI DJ. One conductor task owns the conversation and the planned transitions. It keeps
+//! two ahead on its own and up to three for a longer idea.
 //!
 //! Lock order: engine first, then `Agent::inner`. Never take the engine while holding `inner`.
 
@@ -33,6 +34,8 @@ const MAX_IDEAS: usize = 8;
 const MAX_PLAYED: usize = 30;
 /// Give up on answering one message after this many failed turns in a row.
 const MAX_REPLY_FAILURES: u32 = 5;
+const MAX_FAILED: usize = 4;
+const FAILURE_MEMORY: Duration = Duration::from_secs(600);
 const POLL: Duration = Duration::from_millis(if cfg!(test) { 5 } else { 500 });
 /// How long the user has to leave the decks alone before the DJ thinks again.
 const QUIET: Duration = Duration::from_millis(if cfg!(test) { 60 } else { 3000 });
@@ -102,9 +105,43 @@ struct Idea {
     idea: String,
 }
 
+/// An assignment that cost a listen and led nowhere.
+#[derive(Clone, Serialize)]
+struct Failed {
+    mode: turn::Mode,
+    #[serde(skip)]
+    from_id: String,
+    from: String,
+    #[serde(rename = "track_id")]
+    to_id: String,
+    to: String,
+    why: String,
+    tries: u32,
+    #[serde(skip)]
+    at: Instant,
+}
+
+impl Failed {
+    /// Worth holding against the same idea.
+    fn fresh(&self) -> bool {
+        self.at.elapsed() < FAILURE_MEMORY
+    }
+}
+
 struct Inner {
     activity: activity::Log,
     skip: Option<turn::Skip>,
+    /// The armed transition whose preview skip waits until the plan after it is ready.
+    held: Option<u64>,
+    /// How long planning takes.
+    pace: turn::Pace,
+    failed: VecDeque<Failed>,
+    /// The song the set was on at the last look.
+    live: Option<(DeckId, String)>,
+    /// A continuous set reached the end of its last song with nothing planned.
+    ran_out: bool,
+    /// A handoff landed and the plan behind it waits for approval.
+    follow_up: bool,
     enabled: bool,
     status: String,
     messages: VecDeque<Message>,
@@ -186,6 +223,8 @@ impl Inner {
             }
             if inc.playing && !out.playing && inc.track.as_ref() == Some(&p.track_id) {
                 let done = self.queue.remove(0);
+                self.live = Some((done.from.other(), done.track_id));
+                self.follow_up = !self.queue.is_empty();
                 self.recent.push_back(Idea {
                     mode: done.mode,
                     title: format!("{} → {}", done.source_title, done.title),
@@ -199,7 +238,7 @@ impl Inner {
                 self.queue.clear();
                 "The armed transition was cancelled."
             }
-        } else if p.opening && self.reply_due && !self.touched && !out.playing && !inc.playing {
+        } else if p.opening && self.may_start() && !self.touched && !out.playing && !inc.playing {
             return;
         } else if !p.opening && out.playing && !inc.playing && out.track.as_ref() == Some(&p.source_id) {
             return;
@@ -245,8 +284,39 @@ impl Inner {
         self.queue.first().is_some_and(|p| p.armed)
     }
 
+    /// Whether the DJ may start music on idle decks.
+    fn may_start(&self) -> bool {
+        self.reply_due || self.ran_out
+    }
+
+    /// A plan the user asked for still needs its approval, even with Continuous off.
+    fn owes_approval(&self) -> bool {
+        self.follow_up && self.queue.first().is_some_and(|p| !p.armed)
+    }
+
     fn needs_turn(&self) -> bool {
-        self.reply_due || self.enabled && (self.touched || self.queue.len() < 2 || !self.armed())
+        self.may_start()
+            || self.owes_approval()
+            || self.enabled && (self.touched || self.queue.len() < 2 || !self.armed())
+    }
+
+    /// Remember a failed assignment until it is old news or the user speaks up.
+    fn fail(&mut self, mode: turn::Mode, from: (String, String), to: (String, String), why: &str) {
+        let old = self.failed.iter().position(|f| f.mode == mode && f.from_id == from.0 && f.to_id == to.0);
+        let old = old.and_then(|n| self.failed.remove(n)).filter(Failed::fresh);
+        self.failed.push_back(Failed {
+            mode,
+            from_id: from.0,
+            from: from.1,
+            to_id: to.0,
+            to: to.1,
+            why: clip(why, 200),
+            tries: old.map_or(0, |f| f.tries) + 1,
+            at: Instant::now(),
+        });
+        if self.failed.len() > MAX_FAILED {
+            self.failed.pop_front();
+        }
     }
 
     /// Grows while the set gets better prepared.
@@ -262,6 +332,12 @@ impl Agent {
             inner: Mutex::new(Inner {
                 activity: activity::Log::default(),
                 skip: None,
+                held: None,
+                pace: turn::Pace::default(),
+                failed: VecDeque::new(),
+                live: None,
+                ran_out: false,
+                follow_up: false,
                 enabled: true,
                 status: "Ready for a request".into(),
                 messages: VecDeque::new(),
@@ -377,7 +453,10 @@ impl Agent {
         let mut i = self.inner.lock();
         i.push(Role::User, text.into());
         i.reply_due = true;
+        i.ran_out = false;
         i.touched = false;
+        // They may well ask for another try.
+        i.failed.clear();
         i.reason = "The user wrote a message.".into();
         (i.failures, i.stalls) = (0, 0);
         i.not_before = Instant::now();
@@ -399,6 +478,7 @@ impl Agent {
             self.interrupt(&mut i);
             if !enabled {
                 i.skip = None;
+                i.ran_out = false;
                 // Finish what the crowd already hears. Drop everything else.
                 let running = engine.performance_active() && i.queue.first().is_some_and(|p| p.started(&engine));
                 if running {
@@ -490,8 +570,22 @@ impl Agent {
         let queued = i.queue.len();
         i.reconcile(&facts);
         let now = Instant::now();
-        let wake = i.not_before.max(i.quiet_until);
         let current = i.current(&facts);
+        let silent = facts.decks.iter().all(|d| !d.playing && !d.loading) && !facts.performing;
+        if let Ok(d) = current {
+            i.live = facts.deck(d).track.clone().map(|id| (d, id));
+            i.ran_out = false;
+        } else if let Some((d, id)) = i.live.take_if(|_| silent) {
+            let d = facts.deck(d);
+            // Not when the user stopped it.
+            if i.enabled && !i.reply_due && d.ended && d.track.as_ref() == Some(&id) {
+                i.ran_out = true;
+                i.touched = false;
+                i.reason = "The music ran out with nothing planned. Start something now.".into();
+                (i.failures, i.stalls, i.not_before) = (0, 0, now);
+            }
+        }
+        let wake = i.not_before.max(i.quiet_until);
         if let Some(id) = current.ok().and_then(|d| facts.deck(d).track.as_ref()) {
             if i.played.back() != Some(id) {
                 i.played.push_back(id.clone());
@@ -503,11 +597,14 @@ impl Agent {
         let mut step = Step::Wait(POLL);
         let status = if !configured {
             "Add an API key to start".into()
-        } else if !i.enabled && !i.reply_due {
+        } else if !i.enabled && !i.reply_due && !i.owes_approval() {
             "Off".into()
-        } else if let (Err(why), false) = (current, i.reply_due) {
+        } else if let (Err(why), false) = (current, i.may_start()) {
             why.into()
-        } else if !i.reply_due && i.queue.is_empty() && current.is_ok_and(|d| !facts.deck(d).time_to_plan) {
+        } else if !i.reply_due
+            && i.queue.is_empty()
+            && current.is_ok_and(|d| facts.deck(d).seconds_left <= i.pace.lead(turn::Mode::Transition))
+        {
             "Too late to plan a new mix".into()
         } else if !i.needs_turn() {
             match i.queue.first() {
@@ -535,7 +632,9 @@ impl Agent {
         step
     }
 
-    fn finish(&self, epoch: u64, before: usize, result: Result<End>) {
+    fn finish(&self, app: &App, epoch: u64, before: usize, result: Result<End>) {
+        // Waiting after a failure must not use up the time to do something about it.
+        let patience = Duration::from_secs_f64(turn::rest(app, 60.0));
         let mut guard = self.inner.lock();
         let i = &mut *guard;
         // Something newer came in right at the end: it already decided what happens next.
@@ -547,6 +646,8 @@ impl Agent {
             Ok(end) => {
                 let moved = i.reply_due || i.progress() > before;
                 i.reply_due = false;
+                i.ran_out = false;
+                i.follow_up = false;
                 i.touched = false;
                 i.failures = 0;
                 i.error = None;
@@ -555,7 +656,7 @@ impl Agent {
                     + match end {
                         End::Sleep(d) => d,
                         End::Done if moved => Duration::from_secs(1).min(backoff(1)),
-                        End::Done => backoff(i.stalls + 2),
+                        End::Done => backoff(i.stalls + 2).min(patience),
                     };
             }
             Err(e) => {
@@ -563,9 +664,11 @@ impl Agent {
                 let text = clip(&format!("{e:#}"), 300);
                 tracing::warn!("AI DJ: {text}");
                 i.error = Some(text);
-                i.not_before = now + backoff(i.failures);
+                i.not_before = now + backoff(i.failures).min(patience);
                 if i.failures >= MAX_REPLY_FAILURES {
                     i.reply_due = false;
+                    i.ran_out = false;
+                    i.follow_up = false;
                 }
             }
         }
@@ -589,7 +692,7 @@ pub async fn run(app: Arc<App>) {
                         // Never carry an interrupted fragment into the next conversation.
                         app.agent.close_reply(None);
                     }
-                    r = turn::run(&app, epoch) => app.agent.finish(epoch, before, r),
+                    r = turn::run(&app, epoch) => app.agent.finish(&app, epoch, before, r),
                 }
                 continue;
             }

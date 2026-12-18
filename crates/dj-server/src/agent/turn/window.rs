@@ -57,8 +57,8 @@ impl Window {
     }
 }
 
-/// Why no mashup of these songs can pass, wherever it starts. Worth knowing before paying for audio.
-pub(super) fn mashup_blocker(d: &Departure, incoming: &DeckTrack) -> Option<String> {
+/// Why no mashup of these songs can pass from this beat on. Worth knowing before paying for audio.
+pub(super) fn mashup_blocker(d: &Departure, incoming: &DeckTrack, start: f64) -> Option<String> {
     let (change, matched) = beatmatch(incoming.bpm, d.bpm());
     if !matched {
         return Some(format!(
@@ -66,7 +66,7 @@ pub(super) fn mashup_blocker(d: &Departure, incoming: &DeckTrack) -> Option<Stri
             performance::MATCH_LIMIT
         ));
     }
-    let start = d.min.ceil();
+    let start = start.ceil();
     if start >= booth::end_beat(&d.source) - OUTGOING_TAIL_BEATS {
         return Some("the outgoing song is almost over".into());
     }

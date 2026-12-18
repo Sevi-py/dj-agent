@@ -23,17 +23,27 @@ Only the designer gets audio. The server converts the entire outgoing and incomi
 | `seek_song` | Optional `deck`, either `to_seconds` or `by_seconds` | Move the playhead to an absolute file position or by an offset |
 | `skip_to_transition` | Optional `seconds_before`, `repeat`, `off` | Preview an approved mix once or every time |
 | `plan_transition` | `track_id`, optional `request`, `mode` and `opener_track_id` | Ask a fresh designer for a complete proposal for the next open slot |
-| `approve_transition` | `id` | Decode, revalidate and arm the first proposal |
+| `approve_transition` | `id`, optional `hold_preview` | Decode, revalidate and arm the first proposal. A hold delays a requested preview skip until the next plan is ready or the turn ends |
 | `discard_transition` | `id` | Remove an unstarted transition and its dependents |
-| `sleep` | `seconds` | End the turn for 5–300 seconds, interruptible by chat or deck changes |
+| `sleep` | `seconds` | End the turn for 5–300 seconds, shortened to leave time for the next plan and a replacement. Chat and deck changes interrupt it |
 
 The three setup tools are available to the resident DJ only during a user request while the decks are idle. Manual input cancels a pending start. The DJ can start playback once per message. A cued song starts from its current position and keeps its nonzero channel level. Otherwise the opening level defaults to 1. An explicit opening level can range from 0.1 to 1. Cueing and fader adjustments also accept 0. The master level stays unchanged.
 
-Once playback starts, every handoff goes through the proposal and approval workflow. A new assignment on a live deck reserves 45–100 seconds of lead time, depending on how much music remains. A specialist submitting against a live playhead must still leave at least 12 seconds for review and loading. A sleep requested alongside planning cannot delay review.
+Once playback starts, every handoff goes through the proposal and approval workflow. A specialist submitting against a live playhead must leave at least 12 seconds for review and loading.
+
+## Timing and recovery
+
+The server expects a handoff to take 40 seconds to plan and a mashup or performance 90, then adjusts both to what it observes. A plan leaving the playing song reserves that time plus review. For a song that hasn't come in yet, the music before it counts toward that time, so a mashup prepared ahead can start about 20 seconds after its first song lands.
+
+`plan_transition` is synchronous. The resident DJ cannot sleep, chat or plan anything else while a specialist works. A chat message or manual control cancels the call. The server stops a specialist at the earliest of three points: its score would no longer fit, the time left is needed for a replacement handoff, or it has taken three times as long as expected. A rejected plan gets a correction only if that can still arrive in time. The error reports the time spent and what still fits, and the DJ reviews it immediately. A sleep requested in the same batch has no effect.
+
+The booth update lists up to four recent failures. After two failures of the same pair and mode within ten minutes, the server refuses another attempt until the user writes.
+
+If a continuous set plays its last song to the end with nothing planned, the DJ is woken once to start a new opener. Expect a short gap while it answers and loads the song. Pausing a deck never triggers this.
 
 On a user turn, the DJ can skip through a song directly. A seek cannot cross a planned cue, interfere with scheduled actions or move a running mix. Asking to preview every mix sets `skip_to_transition` with `repeat: true`. The engine jumps ahead only after approval and accounts for tempo. The default lead is five seconds. A manual deck change, turning Continuous off or asking to stop skipping clears the setting.
 
-Slot one starts from the playing song. Slot two starts from the incoming song and stays a proposal until the first handoff finishes. The resident DJ then gets a fresh snapshot to review the second proposal. The server checks identities, the playhead and the complete plan again under the engine lock after decoding. A stale plan never starts partway through.
+The queue holds up to three plans. Slot one starts from the playing song. Each later slot starts from the song before it and stays a proposal until the handoff in front of it finishes. The resident DJ then gets a fresh snapshot to review it, even with Continuous off. Continuous mode keeps two slots filled and leaves the third for longer ideas, such as a bridge into a mashup pair. The server checks identities, the playhead and the complete plan again under the engine lock after decoding. A stale plan never starts partway through.
 
 Manual controls interrupt planning, with three seconds of quiet time for slider gestures. Chat interrupts immediately. Turning continuous mode off drops future work and lets an audible handoff finish. Chat remains available. With a full queue or stopped playback there is no background polling of the model.
 
@@ -65,4 +75,4 @@ Open the work log from the chat header to inspect recent calls, public summaries
 
 ## Limits
 
-A turn allows two designer assignments, up to three requests per assignment including corrections, and at most 16 resident DJ rounds. The server also enforces a rolling hourly request limit across both roles, including failed and cancelled calls. Restarting the process resets that limit. A request cap is not a spending guarantee. Set a provider key budget for a hard currency limit.
+A turn allows three designer assignments, up to three requests per assignment including corrections, and at most 16 resident DJ rounds. The server also enforces a rolling hourly request limit across both roles, including failed and cancelled calls. Restarting the process resets that limit. A request cap is not a spending guarantee. Set a provider key budget for a hard currency limit.

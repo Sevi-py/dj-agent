@@ -3,14 +3,16 @@
 mod opener;
 mod opening_mix;
 mod score;
+mod timing;
 mod transport_controls;
+pub(super) use timing::{rest, Pace};
 pub(super) use transport_controls::Skip;
 mod window;
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result};
+use anyhow::{anyhow, Context, Result};
 use dj_core::buffer::{PcmBuffer, StemBuffers, TrackBuffers};
 use dj_core::decode::DecodedAudio;
 use dj_core::library::{StemStatus, Track};
@@ -24,7 +26,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::booth::{self, Facts};
-use super::{backoff, clip, songs, End, Idea, Planned, Role};
+use super::{backoff, clip, songs, End, Failed, Idea, Inner, Planned, Role};
 use crate::app::{deck_track, App, Prepared};
 use window::{mashup_blocker, Window};
 
@@ -33,18 +35,26 @@ const TRANSITION: &str = include_str!("../../../../prompts/transition.md");
 
 const MAX_REQUESTS: usize = 16;
 const MAX_CALLS: usize = 8;
-const MAX_CHILDREN: usize = 2;
+/// Enough for a bridge, what it leads to and one replacement.
+const MAX_CHILDREN: usize = 3;
+/// The playing song into a bridge, the bridge into a pair and the pair itself.
+const MAX_QUEUE: usize = 3;
+/// Failures of the same assignment before it has to change or the user has to ask again.
+const MAX_TRIES: u32 = 2;
 /// Each one carries both full songs, so previews and failed requests count too.
 const CHILD_REQUESTS: usize = 3;
 const MAIN_ATTEMPTS: u32 = 2;
+/// Longest wait for one answer of the main DJ, and the shortest even when time is short.
+const MAIN_SECONDS: f64 = 120.0;
+const MIN_MAIN_SECONDS: f64 = 20.0;
 const CHAT: usize = 12;
 const MAX_CHAT_CHARS: usize = 1000;
 const MAX_IDEA_CHARS: usize = 300;
 const MAX_BRIEF_CHARS: usize = 1000;
-/// Room the child is told to leave for its own thinking, the review and the decode.
-pub(super) const LEAD_SECONDS: f64 = 45.0;
 /// A plan that comes back with less time than this can't be armed any more.
 pub(super) const MIN_LEAD_SECONDS: f64 = 12.0;
+/// Added after a landing, when the DJ first has to notice that the next plan is up for approval.
+const LANDING_SECONDS: f64 = 8.0;
 const MAX_TRANSITION_BEATS: f64 = 128.0;
 
 /// What kind of score the specialist writes. Plain comments on the variants keep the schema a
@@ -104,6 +114,17 @@ pub(super) struct PlanTransition {
 #[serde(deny_unknown_fields)]
 struct TransitionId {
     id: u64,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Approval {
+    id: u64,
+    /// Only matters with a preview skip set. true: let the song play on until the plan after this one
+    /// is ready, or until this turn ends without one, then skip. Use it when that plan needs the
+    /// time, like a mashup behind a bridge. Defaults to false, which skips right away.
+    #[serde(default)]
+    hold_preview: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -173,7 +194,7 @@ fn main_tools(idle: bool, user_controls: bool) -> Vec<Value> {
             "plan_transition",
             "Have a fresh specialist listen to both songs and propose the next unplanned transition, performance or mashup. Can take a minute. Changes nothing on the decks.",
         ),
-        tool::<TransitionId>(
+        tool::<Approval>(
             "approve_transition",
             "Load the song of the first proposal and arm its plan. Check the time left first.",
         ),
@@ -181,7 +202,7 @@ fn main_tools(idle: bool, user_controls: bool) -> Vec<Value> {
             "discard_transition",
             "Drop a transition that hasn't started, along with the one after it.",
         ),
-        tool::<Sleep>("sleep", "End this turn and wake up later. The user and deck changes wake you earlier."),
+        tool::<Sleep>("sleep", "End this turn and wake up later. Shortened if needed to leave time for the next plan and a replacement. The user and deck changes wake you earlier."),
     ];
     if user_controls {
         tools.extend(transport_controls::tools());
@@ -302,7 +323,12 @@ async fn ask_main(app: &Arc<App>, messages: &[Value], tools: &[Value]) -> Result
     let mut attempt = 1;
     loop {
         app.agent.open_reply();
-        match complete(app, messages, tools, &[], |d| app.agent.stream(d)).await {
+        // A stalled answer uses up the same music as a nap.
+        let patience = Duration::from_secs_f64(rest(app, MAIN_SECONDS).max(MIN_MAIN_SECONDS));
+        let reply = tokio::time::timeout(patience, complete(app, messages, tools, &[], |d| app.agent.stream(d)))
+            .await
+            .unwrap_or_else(|_| Err(anyhow!("the DJ took longer than {} s to answer", patience.as_secs())));
+        match reply {
             Ok(reply) => {
                 app.agent.close_reply(reply["content"].as_str());
                 return Ok(reply);
@@ -335,7 +361,7 @@ fn opening(app: &App, shown: &mut Vec<u64>) -> Option<Vec<Value>> {
     );
     // No target for a new plan. Review pending proposals and answer chat even
     // when there's nothing else available.
-    if !i.reply_due && shortlist.is_empty() && (i.queue.is_empty() || i.armed()) {
+    if !i.may_start() && shortlist.is_empty() && (i.queue.is_empty() || i.armed()) {
         return None;
     }
     let mut messages = vec![json!({ "role": "system", "content": MAIN })];
@@ -346,12 +372,14 @@ fn opening(app: &App, shown: &mut Vec<u64>) -> Option<Vec<Value>> {
     }));
     let update = json!({
         "type": "booth_update",
-        "new_plan_lead_seconds":LEAD_SECONDS,
+        "new_plan_lead_seconds": i.pace.lead(Mode::Transition),
+        "long_plan_lead_seconds": i.pace.lead(Mode::Mashup),
         "reason": reason,
         "reply_to_user": i.reply_due,
         "continuous_mode": i.enabled,
         "now": now,
         "recent": i.recent,
+        "failed_plans": i.failed.iter().filter(|f| f.fresh()).collect::<Vec<_>>(),
         "shortlist": shortlist,
     });
     messages.push(json!({ "role": "user", "content": update.to_string() }));
@@ -365,14 +393,25 @@ fn taken(facts: &Facts, queue: &[Planned]) -> Vec<String> {
 }
 
 pub async fn run(app: &Arc<App>, epoch: u64) -> Result<End> {
-    let (replying, user_controls) = {
+    let end = converse(app, epoch).await?;
+    // Whatever a preview was held for, it isn't coming in this turn.
+    let mut engine = app.engine.lock();
+    let mut i = app.agent.inner.lock();
+    if *app.agent.epoch.borrow() == epoch {
+        transport_controls::release(&mut engine, &mut i);
+    }
+    Ok(end)
+}
+
+async fn converse(app: &Arc<App>, epoch: u64) -> Result<End> {
+    let (may_start, user_controls) = {
         let mut i = app.agent.inner.lock();
         i.activity.message_id = if i.reply_due {
             i.messages.iter().rev().find(|m| m.role == Role::User).map(|m| m.id)
         } else {
             None
         };
-        (i.reply_due, i.reply_due && !i.touched)
+        (i.may_start(), i.reply_due && !i.touched)
     };
     let mut shown = Vec::new();
     let Some(mut messages) = opening(app, &mut shown) else {
@@ -380,8 +419,8 @@ pub async fn run(app: &Arc<App>, epoch: u64) -> Result<End> {
     };
     let mut children = 0;
     for _ in 0..MAX_REQUESTS {
-        // The music may have run out since the last request. Only the user gets an answer then.
-        if !replying && !app.engine.lock().peek().decks.iter().any(|d| d.playing) {
+        // The music may have run out since the last request. The next turn deals with that.
+        if !may_start && !app.engine.lock().peek().decks.iter().any(|d| d.playing) {
             break;
         }
         app.agent.set_status("Thinking");
@@ -401,11 +440,11 @@ pub async fn run(app: &Arc<App>, epoch: u64) -> Result<End> {
         for (n, Call { id, name, args, summary }) in calls.iter().enumerate() {
             let action = app.agent.begin(None, name, args, summary.clone());
             let unseen = name == "approve_transition"
-                && parse::<TransitionId>(args).is_ok_and(|t| !shown[..reviewed].contains(&t.id));
+                && parse::<Approval>(args).is_ok_and(|t| !shown[..reviewed].contains(&t.id));
             let result = if unseen {
                 Err("Review the returned proposal before approving it in a separate request.".into())
             } else if name == "sleep" && (planning || app.agent.inner.lock().queue.first().is_some_and(|p| !p.armed)) {
-                Ok(json!({"sleeping_seconds":0, "reason":"Review the returned proposal immediately."}))
+                Ok(json!({"sleeping_seconds":0, "reason":"Planning is already over. Act on its result now."}))
             } else if name == "plan_transition" && app.agent.inner.lock().queue.first().is_some_and(|p| !p.armed) {
                 Err("Review and approve or discard the first proposal before planning another.".into())
             } else if matches!(name.as_str(), "seek_song" | "skip_to_transition") && n < MAX_CALLS {
@@ -477,20 +516,15 @@ async fn call(
             *children += 1;
             plan(app, epoch, parse(args)?, Some(activity_id)).await
         }
-        "approve_transition" => approve(app, epoch, parse::<TransitionId>(args)?.id).await,
+        "approve_transition" => {
+            let a: Approval = parse(args)?;
+            app.agent.inner.lock().held = a.hold_preview.then_some(a.id);
+            approve(app, epoch, a.id).await
+        }
         "discard_transition" => discard(app, parse::<TransitionId>(args)?.id),
         "start_set" | "load_song" | "set_channel_volume" => opener::call(app, epoch, name, args).await,
         "sleep" => {
-            let mut seconds = parse::<Sleep>(args)?.seconds.clamp(5.0, 300.0);
-            // Never sleep through the last useful opportunity to request the first score.
-            let engine = app.engine.lock();
-            let i = app.agent.inner.lock();
-            if i.enabled && i.queue.is_empty() {
-                if let Some(deck) = engine.peek().decks.iter().find(|d| d.playing) {
-                    let left = (deck.duration - deck.position) / (1.0 + deck.tempo as f64 / 100.0);
-                    seconds = seconds.min((left - LEAD_SECONDS - 20.0).max(5.0));
-                }
-            }
+            let seconds = rest(app, parse::<Sleep>(args)?.seconds.clamp(5.0, 300.0));
             *nap = Some(Duration::from_secs_f64(if cfg!(test) { seconds / 1000.0 } else { seconds }));
             Ok(json!({ "sleeping_seconds": seconds }))
         }
@@ -508,6 +542,12 @@ struct Departure {
     /// Its tempo fader by then, in percent.
     tempo: f64,
     playing_now: bool,
+    /// Seconds until it plays alone. 0 if it does already.
+    arrives: f64,
+    /// Where it is by then.
+    from_beat: f64,
+    /// Beats per second, at the fastest it plays until the start.
+    per_second: f64,
     /// Suggested to the child.
     earliest: f64,
     /// Enforced.
@@ -519,6 +559,24 @@ impl Departure {
     fn bpm(&self) -> f64 {
         self.source.bpm * (1.0 + self.tempo / 100.0)
     }
+
+    /// The first beat a score can start on if it is submitted in this many seconds. Planning a song
+    /// ahead costs nothing while the music before it still plays.
+    fn beat_after(&self, seconds: f64) -> f64 {
+        if self.opening {
+            return self.from_beat;
+        }
+        self.from_beat + ((seconds - self.arrives).max(0.0) + MIN_LEAD_SECONDS) * self.per_second
+    }
+
+    /// Music from now until the end of this song.
+    fn seconds_left(&self) -> f64 {
+        self.arrives + (booth::end_beat(&self.source) - self.from_beat).max(0.0) / self.per_second
+    }
+}
+
+fn bar(beat: f64) -> f64 {
+    (beat / 4.0).ceil() * 4.0
 }
 
 /// Beat of a plan where an incoming deck that isn't beatmatched starts: its first volume move.
@@ -540,18 +598,22 @@ fn opening_tempo(engine: &Engine, deck: DeckId) -> f64 {
     fade.map_or(engine.deck(deck).tempo as f64, |r| r.to as f64)
 }
 
-fn departure(app: &App) -> Result<Departure, String> {
+fn departure(app: &App, mode: Mode) -> Result<Departure, String> {
     let engine = app.engine.lock();
     let facts = Facts::read(&engine);
     let mut i = app.agent.inner.lock();
     i.reconcile(&facts);
-    if i.queue.len() == 2 {
-        return Err("both slots are planned; discard one first".into());
+    if i.queue.len() >= MAX_QUEUE {
+        return Err(format!("{MAX_QUEUE} transitions are planned already; discard one first"));
     }
-    let (deck, id) = i.tail(&facts)?;
+    depart(app, &engine, &i, &facts, mode)
+}
+
+/// Where the next unplanned transition leaves from, with the time this mode takes to plan.
+fn depart(app: &App, engine: &Engine, i: &Inner, facts: &Facts, mode: Mode) -> Result<Departure, String> {
+    let (deck, id) = i.tail(facts)?;
     let source = app.library.get(&id).ok_or("the playing song is no longer in the library")?;
-    let bar = |beat: f64| (beat / 4.0).ceil() * 4.0;
-    let (playing_now, tempo, earliest, min) = match i.queue.last() {
+    let (tempo, arrives, from_beat) = match i.queue.last() {
         // It has to land before it can leave. Half and double time count beats differently.
         Some(p) => {
             let own = engine.deck(p.from).track_bpm();
@@ -572,22 +634,39 @@ fn departure(app: &App) -> Result<Departure, String> {
                 let heard = p.plan.length_beats - launch_beat(&p.plan, deck);
                 (0.0, heard * source.bpm / slowest)
             };
-            let landed = booth::beat_at(&source, p.plan.cue_seconds) + beats;
-            let per_second = source.bpm * (1.0 + tempo / 100.0) / 60.0;
-            (false, tempo, bar(landed + LEAD_SECONDS * per_second), landed + MIN_LEAD_SECONDS * per_second)
+            // Any plan in between only adds time.
+            (tempo, timing::lands_in(engine, &i.queue[0]), booth::beat_at(&source, p.plan.cue_seconds) + beats)
         }
         None => {
-            let d = engine.deck(deck);
-            let per_second = d.effective_bpm() / 60.0;
-            let tempo = opening_tempo(&engine, deck);
-            let per_second = per_second.max(d.track_bpm() * (1.0 + tempo / 100.0) / 60.0);
-            // Prefer a long runway for full-audio work, reserving room for the music itself.
-            let left = (booth::end_beat(&source) - d.beat()) / per_second;
-            let lead = (left - 75.0).clamp(LEAD_SECONDS, 100.0);
-            (true, tempo, bar(d.beat() + lead * per_second), d.beat() + MIN_LEAD_SECONDS * per_second)
+            (opening_tempo(engine, deck), 0.0, engine.deck(deck).beat())
         }
     };
-    Ok(Departure { opening: false, deck, source, tempo, playing_now, earliest, min })
+    let playing_now = i.queue.is_empty();
+    let mut per_second = source.bpm * (1.0 + tempo / 100.0) / 60.0;
+    if playing_now {
+        per_second = per_second.max(engine.deck(deck).effective_bpm() / 60.0);
+    }
+    let mut d = Departure {
+        opening: false,
+        deck,
+        source,
+        tempo,
+        playing_now,
+        arrives,
+        from_beat,
+        per_second,
+        earliest: 0.0,
+        min: 0.0,
+    };
+    d.min = d.beat_after(0.0);
+    let mut ready = i.pace.seconds(mode);
+    if playing_now && mode != Mode::Mashup {
+        // Let the song play when there's plenty of it left.
+        ready = ready.max((d.seconds_left() - 75.0).min(100.0) - MIN_LEAD_SECONDS);
+    }
+    let slack = if playing_now { 0.0 } else { LANDING_SECONDS * per_second };
+    d.earliest = bar(d.beat_after(ready) + slack);
+    Ok(d)
 }
 
 /// Tempo change in percent that puts a song on the beat, and whether the engine will apply it.
@@ -708,17 +787,52 @@ pub(super) fn brief(request: Option<&str>) -> String {
     clip(request.map(str::trim).filter(|r| !r.is_empty()).unwrap_or("No special request."), MAX_BRIEF_CHARS)
 }
 
+/// The paid part of an assignment, to remember if it fails.
+struct Commission {
+    source: (String, String),
+    incoming: (String, String),
+    began: Instant,
+}
+
+/// Commission a score. A failure says what there is still time for, and is remembered so the DJ
+/// doesn't spend the rest of the song on the same thing.
 pub(super) async fn plan(app: &Arc<App>, epoch: u64, args: PlanTransition, parent: Option<u64>) -> Result<Value, String> {
+    let mode = args.mode;
+    let mut paid = None;
+    let why = match design(app, epoch, args, parent, &mut paid).await {
+        Ok(done) => return Ok(done),
+        Err(why) => why,
+    };
+    if *app.agent.epoch.borrow() != epoch {
+        return Err(why);
+    }
+    let Some(Commission { source, incoming, began }) = paid else {
+        return Err(format!("{why}. {}", timing::outlook(app)));
+    };
+    let seconds = began.elapsed().as_secs();
+    app.agent.inner.lock().fail(mode, source, incoming, &why);
+    Err(format!("{why}. It took {seconds} s. {}", timing::outlook(app)))
+}
+
+async fn design(
+    app: &Arc<App>,
+    epoch: u64,
+    args: PlanTransition,
+    parent: Option<u64>,
+    paid: &mut Option<Commission>,
+) -> Result<Value, String> {
+    let mode = args.mode;
     let source = || match &args.opener_track_id {
-        None => departure(app),
+        None => departure(app, mode),
         Some(id) => {
             if args.mode == Mode::Transition || !opener::available(app, epoch) {
                 return Err("opener_track_id requires idle decks and a user request for a mashup or performance".into());
             }
             let source = app.library.get(id).filter(songs::playable).ok_or("choose a playable opener")?;
             Ok(Departure {
-                opening: true, deck: DeckId::A, source, tempo: 0.0, playing_now: false,
-                earliest: 4.0, min: 4.0,
+                opening: true, deck: DeckId::A, tempo: 0.0, playing_now: false,
+                arrives: f64::INFINITY, from_beat: 4.0, per_second: source.bpm / 60.0,
+                earliest: 4.0, min: 4.0, source,
             })
         }
     };
@@ -727,9 +841,6 @@ pub(super) async fn plan(app: &Arc<App>, epoch: u64, args: PlanTransition, paren
         app.engine.lock().ready_for_opening()?;
     }
     let assigned_start = d.earliest;
-    if assigned_start + 0.25 >= booth::end_beat(&d.source) {
-        return Err(format!("too late to commission a new score: leave at least {LEAD_SECONDS} seconds before the start"));
-    }
     let incoming = app
         .library
         .get(&args.track_id)
@@ -747,13 +858,19 @@ pub(super) async fn plan(app: &Arc<App>, epoch: u64, args: PlanTransition, paren
     if incoming.id == d.source.id || taken.contains(&incoming.id) {
         return Err("this song is already playing or planned".into());
     }
-    let (mode, track) = (args.mode, deck_track(&incoming));
-    let possible = |d: &Departure| match mode {
-        Mode::Mashup => mashup_blocker(d, &track)
-            .map_or(Ok(()), |why| Err(format!("these songs can't be a mashup now: {why}; change the song or the mode"))),
-        _ => Ok(()),
+    let track = deck_track(&incoming);
+    timing::fits(mode, &d, &track, d.earliest)?;
+    let allowance = {
+        let i = app.agent.inner.lock();
+        let same = |f: &&Failed| f.fresh() && f.mode == mode && f.from_id == d.source.id && f.to_id == incoming.id;
+        if let Some(f) = i.failed.iter().find(same).filter(|f| f.tries >= MAX_TRIES) {
+            return Err(format!(
+                "this has failed {} times already ({}); change the song, the mode or the order",
+                f.tries, f.why
+            ));
+        }
+        timing::allowance(&i.pace, mode, &d, &track)
     };
-    possible(&d)?;
     app.agent.set_status(format!("Planning the mix into {}", incoming.title));
 
     let song = |t: &Track| songs::json(t, app.agent.inner.lock().played.contains(&t.id));
@@ -793,12 +910,29 @@ pub(super) async fn plan(app: &Arc<App>, epoch: u64, args: PlanTransition, paren
     ];
     let audio = [d.source.id.clone(), incoming.id.clone()];
     let mut problem = "the specialist never submitted a plan".to_string();
+    let began = Instant::now();
+    *paid = Some(Commission {
+        source: (d.source.id.clone(), clip(&d.source.title, 100)),
+        incoming: (incoming.id.clone(), clip(&incoming.title, 100)),
+        began,
+    });
+    let mut submitted = false;
     for left in (0..CHILD_REQUESTS).rev() {
-        let mut reply = match complete(app, &messages, &child_tools(mode), &audio, |_| {}).await {
-            Ok(reply) => reply,
-            // Do not resend full audio on transport failures. The conductor backs off.
-            Err(e) => return Err(format!("Transition provider failed: {e:#}")),
+        let asked = Instant::now();
+        let tools = child_tools(mode);
+        let answer = complete(app, &messages, &tools, &audio, |_| {});
+        let mut reply = match tokio::time::timeout(allowance.saturating_sub(began.elapsed()), answer).await {
+            Ok(Ok(reply)) => reply,
+            // Do not resend full audio on transport failures. The conductor decides.
+            Ok(Err(e)) => return Err(format!("Transition provider failed: {e:#}")),
+            Err(_) => {
+                return Err(format!(
+                    "the specialist was stopped after {} s because the music can't wait longer for this idea",
+                    began.elapsed().as_secs()
+                ));
+            }
         };
+        let answered_in = asked.elapsed().as_secs_f64();
         // Log even a late submission that cannot safely be used. Dropped calls show as interrupted.
         let calls = calls(app, parent, &mut reply);
         let actions: Vec<_> = calls.iter().map(|c| app.agent.begin(parent, &c.name, &c.args, c.summary.clone())).collect();
@@ -808,18 +942,20 @@ pub(super) async fn plan(app: &Arc<App>, epoch: u64, args: PlanTransition, paren
             return Err("the outgoing song changed while planning".into());
         }
         d = fresh;
-        // Preserve the original deadline. Do not slide it forward by 45 s after each model response.
+        // A score may start as assigned for as long as there is time to review it.
         d.min = assigned_start.max(d.min);
-        d.earliest = (d.min / 4.0).ceil() * 4.0;
-        if d.min + 0.25 >= booth::end_beat(&d.source) {
-            return Err("no safe review window remains".into());
-        }
-        // The tempo may have changed. Don't pay for another listen that can't lead anywhere.
-        possible(&d)?;
+        // The tempo may have changed as well.
+        timing::fits(mode, &d, &track, d.min)?;
         messages.push(reply);
+        let mut rejected = false;
         for (Call { id, name, args, .. }, action) in calls.iter().zip(actions) {
             let mut result = match name.as_str() {
-                "submit_transition" => match parse(args).and_then(|s| check(app, mode, &d, &incoming, s)) {
+                "submit_transition" => match parse(args).and_then(|s| {
+                    if !std::mem::replace(&mut submitted, true) {
+                        app.agent.inner.lock().pace.observe(mode, began.elapsed().as_secs_f64());
+                    }
+                    check(app, mode, &d, &incoming, s)
+                }) {
                     Ok(done) => {
                         let outcome = propose(app, epoch, mode, &d, &incoming, done);
                         action.finish(&match &outcome {
@@ -830,6 +966,7 @@ pub(super) async fn plan(app: &Arc<App>, epoch: u64, args: PlanTransition, paren
                     }
                     Err(e) => {
                         problem = e;
+                        rejected = true;
                         json!({ "error": problem })
                     }
                 },
@@ -845,9 +982,17 @@ pub(super) async fn plan(app: &Arc<App>, epoch: u64, args: PlanTransition, paren
                 _ => json!({ "error": "the tools are submit_transition, preview_alignment and check_timing" }),
             };
             action.finish(&result);
+            // A correction takes about as long again. Anything else is part of the expected time.
+            let expected = app.agent.inner.lock().pace.seconds(mode) - began.elapsed().as_secs_f64();
+            let ready = if rejected { answered_in } else { expected.max(10.0) };
+            d.earliest = bar(d.min.max(d.beat_after(ready)));
             result["earliest_start_beat"] = json!(d.earliest);
             result["requests_left"] = json!(left);
             messages.push(tool_result(id, &result));
+        }
+        // Don't pay for another listen that can't be back in time.
+        if rejected && left > 0 && timing::fits(mode, &d, &track, d.earliest).is_err() {
+            return Err(format!("no time left to correct the plan: {}", clip(&problem, 500)));
         }
         if calls.is_empty() {
             messages.push(json!({ "role": "user", "content": "Call submit_transition with the complete plan." }));
@@ -864,6 +1009,7 @@ fn propose(
     incoming: &Track,
     (idea, plan, at): (String, Plan, Alignment),
 ) -> Result<Value, String> {
+    let mut engine = app.engine.lock();
     let mut i = app.agent.inner.lock();
     if *app.agent.epoch.borrow() != epoch {
         return Err("something changed while planning; check the decks".into());
@@ -889,6 +1035,9 @@ fn propose(
     view["tempo_percent"] = json!(at.tempo_percent);
     view["matched"] = json!(at.matched);
     i.queue.push(p);
+    if let Some(skip) = transport_controls::release(&mut engine, &mut i) {
+        view["preview_skip"] = skip;
+    }
     app.agent.publish(&mut i);
     Ok(view)
 }

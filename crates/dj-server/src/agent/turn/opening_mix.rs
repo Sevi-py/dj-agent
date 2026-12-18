@@ -53,6 +53,7 @@ pub(super) async fn approve(app: &Arc<App>, epoch: u64, p: Planned) -> Result<Va
     i.queue[0].start_bpm = source.effective_bpm();
     i.queue[0].armed = true;
     i.reply_due = false;
+    i.ran_out = false;
     let skip = transport_controls::after_approval(&mut engine, &mut i);
     if let Some(seconds) = skip.as_ref().and_then(|v| v["transition_in_seconds"].as_f64()) {
         starts_in = seconds;
@@ -79,8 +80,8 @@ fn ready(
         "this approval was interrupted"
     } else if i.touched {
         "the user took over the decks after the request"
-    } else if !i.reply_due {
-        "this only works once, in reply to a user message"
+    } else if !i.may_start() {
+        "this only works once, in reply to a user message or after the music ran out"
     } else if i.queue.first().is_none_or(|p| p.id != id || !p.opening || p.armed) {
         "no such opening mix; it may have been dropped"
     } else if DeckId::ALL.map(|d| app.load_generation(d)) != generations {

@@ -327,7 +327,7 @@ async fn keeps_two_transitions_ahead() {
     assert!(seen.iter().filter(|r| !r.is_child()).all(|r| r.audio.is_empty()));
 
     // Play through the first one. The second is only now offered, with its plan, and then armed.
-    b.render(60.0);
+    b.render(63.0);
     assert!(b.app.engine.lock().deck(DeckId::B).playing);
     b.until("the next one is armed", |b| b.on(DeckId::A) == Some(three.clone()) && b.performing()).await;
     let seen = b.requests.lock().clone();
@@ -845,6 +845,8 @@ async fn starting_a_cued_song_respects_its_level_and_a_later_manual_pause() {
 #[tokio::test(flavor = "multi_thread")]
 async fn mashup_needs_real_overlap_then_hands_back_to_the_continuous_queue() {
     let b = Booth::new();
+    // These songs are short. At the default pace there's no room for one from a playing song.
+    b.app.agent.inner.lock().pace.long = 30.0;
     b.play_one().await;
     b.answers(|r, n| {
         assert!(r.is_child());
@@ -1078,4 +1080,172 @@ async fn manual_input_cancels_both_decks_of_a_staged_opening() {
     assert!(state.decks.iter().all(|d| !d.playing && d.track.is_none()));
     assert_eq!(state.decks[0].volume, 0.3);
     assert!(b.state().queue.is_empty());
+}
+
+/// The session that prompted this: previews on, a bridge, then a mashup that needs all of its song.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bridge_keeps_playing_until_the_mashup_behind_it_is_ready() {
+    let b = Booth::new();
+    {
+        let mut i = b.app.agent.inner.lock();
+        i.enabled = false;
+        // Shorter than the minute until the bridge has landed.
+        i.pace.long = 50.0;
+    }
+    b.play_one().await;
+    let (two, three) = (b.id("Two"), b.id("Three"));
+    let app = b.app.clone();
+    let at = move || app.engine.lock().peek().decks[0].position;
+    let began = at();
+    b.answers(move |r, n| {
+        let results = r.results();
+        let last = results.last().map(|v| v["result"].clone()).unwrap_or_default();
+        Ok(match n {
+            1 => use_tool("skip_to_transition", json!({ "repeat": true })),
+            2 => use_tool("plan_transition", json!({ "track_id": two })),
+            3 => submit(&r),
+            4 => use_tool("approve_transition", json!({ "id": last["id"], "hold_preview": true })),
+            5 => {
+                assert!(last["armed"] == true && last["skip"]["held"].is_string(), "{last}");
+                assert!(last["starts_in_seconds"].as_f64().unwrap() > 45.0, "{last}");
+                assert_eq!(at(), began);
+                use_tool("plan_transition", json!({ "track_id": three, "mode": "mashup" }))
+            }
+            6 => {
+                // All of the wait is spent on music that plays anyway, so nearly all of Two is left.
+                let start = r.context()["earliest_start_beat"].as_f64().unwrap();
+                assert!((40.0..=60.0).contains(&start), "{start}");
+                let mut plan = plan_json("b", "a", start);
+                plan["length_beats"] = json!(160);
+                plan["moves"][2]["at"] = json!(64);
+                plan["moves"][3]["at"] = json!(64);
+                use_tool("submit_transition", json!({ "idea": "Trade basslines", "plan": plan }))
+            }
+            7 => {
+                assert_eq!(last["preview_skip"]["transition_in_seconds"], 5.0, "{last}");
+                say("Here comes the bridge.")
+            }
+            // With Continuous off, the promised second step still gets its review.
+            8 => {
+                let first = &r.context()["now"]["transitions"][0];
+                assert!(first["plan"].is_object() && r.context()["reply_to_user"] == false);
+                use_tool("approve_transition", json!({ "id": first["id"] }))
+            }
+            _ => say("Enjoy."),
+        })
+    });
+    b.start();
+    b.app.agent.message("Preview the mixes and mash up two songs").unwrap();
+    b.until("the turn is over", |b| b.state().status == "Off").await;
+    assert_eq!((b.requests.lock().len(), b.state().queue.len()), (7, 2));
+    b.render(15.0);
+    b.until("the mashup is armed", |b| b.on(DeckId::A) == Some(b.id("Three")) && b.performing()).await;
+    b.until("off again", |b| b.state().status == "Off").await;
+    let calls = b.settled().await;
+    assert_eq!((calls, b.settled().await), (9, 9));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stalled_specialist_leaves_time_for_another_route() {
+    let b = Booth::new();
+    b.app.agent.inner.lock().pace.handoff = 0.2;
+    b.play_one().await;
+    b.render(85.0);
+    let (two, three) = (b.id("Two"), b.id("Three"));
+    b.script(move |r, n| {
+        let reply = match n {
+            1 => {
+                let mut batch = use_tool("plan_transition", json!({ "track_id": two }));
+                batch["tool_calls"].as_array_mut().unwrap().push(
+                    use_tool("sleep", json!({ "seconds": 300 }))["tool_calls"][0].take(),
+                );
+                batch
+            }
+            2 => return pending().boxed(),
+            3 => {
+                let why = r.results()[0]["error"].as_str().unwrap().to_string();
+                assert!(why.contains("stopped") && why.contains("handoff still fits"), "{why}");
+                assert_eq!(r.results()[1]["result"]["sleeping_seconds"], 0);
+                use_tool("plan_transition", json!({ "track_id": three }))
+            }
+            4 => submit(&r),
+            5 => use_tool("approve_transition", json!({ "id": r.results()[2]["result"]["id"] })),
+            _ => use_tool("sleep", json!({ "seconds": 300 })),
+        };
+        std::future::ready(Ok(reply)).boxed()
+    });
+    let epoch = *b.app.agent.epoch.borrow();
+    let began = Instant::now();
+    turn::run(&b.app, epoch).await.unwrap();
+    assert!(began.elapsed() < Duration::from_secs(10));
+    assert!(b.performing() && b.on(DeckId::B) == Some(b.id("Three")));
+    assert!(b.app.engine.lock().deck(DeckId::A).playing, "the song never ran out");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_same_failure_is_not_paid_for_a_third_time() {
+    let b = Booth::new();
+    b.play_one().await;
+    b.answers(|r, _| {
+        assert!(r.is_child());
+        Err(anyhow!("OpenRouter sent nothing for 90 s"))
+    });
+    let epoch = *b.app.agent.epoch.borrow();
+    let attempt = || {
+        let args = serde_json::from_value(json!({ "track_id": b.id("Two") })).unwrap();
+        turn::plan(&b.app, epoch, args, None)
+    };
+    for _ in 0..2 {
+        assert!(attempt().await.unwrap_err().contains("sent nothing"));
+    }
+    let why = attempt().await.unwrap_err();
+    assert!(why.contains("failed 2 times") && b.requests.lock().len() == 2, "{why}");
+    // Asking again is up to the user.
+    b.app.agent.message("try that again").unwrap();
+    let epoch = *b.app.agent.epoch.borrow();
+    let args = serde_json::from_value(json!({ "track_id": b.id("Two") })).unwrap();
+    assert!(turn::plan(&b.app, epoch, args, None).await.is_err());
+    assert_eq!(b.requests.lock().len(), 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn naps_leave_time_for_a_plan_and_its_replacement() {
+    let b = Booth::new();
+    b.play_one().await;
+    let near = |wanted: f64, expected: f64| {
+        let got = turn::rest(&b.app, wanted);
+        assert!((got - expected).abs() < 2.0, "{got} instead of {expected}");
+    };
+    // 120 s of music. A handoff needs 40 s to plan and 12 s to review, 10 s go to changing course.
+    near(300.0, 6.0);
+    b.app.agent.inner.lock().pace.handoff = 20.0;
+    near(300.0, 46.0);
+    near(8.0, 8.0);
+    b.render(70.0);
+    near(300.0, 9.0);
+    b.render(25.0);
+    // Too late for any plan, so there's no point in waking up before the end.
+    near(300.0, 300.0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_continuous_set_recovers_when_the_music_runs_out() {
+    let b = Booth::new();
+    b.play_one().await;
+    b.render(75.0);
+    let three = b.id("Three");
+    b.answers(move |r, _| {
+        Ok(if r.context()["reason"].as_str().unwrap().contains("ran out") && r.results().is_empty() {
+            assert!(r.tools.iter().any(|t| t == "start_set") && !r.tools.iter().any(|t| t == "seek_song"));
+            use_tool("start_set", json!({ "track_id": three }))
+        } else {
+            use_tool("sleep", json!({ "seconds": 300 }))
+        })
+    });
+    b.start();
+    b.until("too late", |b| b.state().status == "Too late to plan a new mix").await;
+    assert_eq!(b.settled().await, 0);
+    b.render(46.0);
+    b.until("music again", |b| b.app.engine.lock().peek().decks.iter().any(|d| d.playing)).await;
+    assert!(DeckId::ALL.iter().any(|d| b.on(*d) == Some(b.id("Three"))));
 }
