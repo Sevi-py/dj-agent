@@ -11,9 +11,10 @@ which rebuilds it on every push to `main`.
 | --- | --- |
 | `DJ_PASSWORD` | Required. Changing it signs everyone out |
 | `OPENROUTER_API_KEY` | Enables the AI DJ. Its hourly limit (`DJ_AGENT_REQUESTS_PER_HOUR`) is shared by all users |
-| `RCLONE_CONFIG_GDRIVE_TYPE` | `drive` |
-| `RCLONE_CONFIG_GDRIVE_TOKEN` | rclone token for Google Drive. Without it nothing is synced |
-| `DJ_DRIVE_SONGS` / `DJ_DRIVE_STEMS` | Default `gdrive:DJ-Library` / `gdrive:DJ-Stems` |
+| `RCLONE_CONFIG_GDRIVE_TYPE` | `drive`. Without it nothing is synced |
+| `RCLONE_CONFIG_GDRIVE_SCOPE` | `drive.readonly` |
+| `RCLONE_CONFIG_GDRIVE_SERVICE_ACCOUNT_CREDENTIALS` | JSON key of the service account, on one line |
+| `DJ_DRIVE_SONGS` / `DJ_DRIVE_STEMS` | With a service account: `gdrive,root_folder_id=<folder id>:`. Default `gdrive:DJ-Library` / `gdrive:DJ-Stems` |
 | `DJ_DRIVE_SYNC_MINUTES` | Default 10 |
 
 ## Users
@@ -25,4 +26,5 @@ running sets and empties the decks.
 ## Songs from Google Drive
 
 `scripts/sync_drive.py` copies every song with complete stems (`stems.json` present) directly from Drive to the
-volume. It only reads from Drive and never deletes songs on the server.
+volume. It only reads from Drive and never deletes songs on the server. Share `DJ-Library` and `DJ-Stems` as Viewer
+with the service account's address.
