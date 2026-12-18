@@ -562,11 +562,9 @@
       mine = [],
       live = [],
       ctx,
-      socket,
-      reconnectTimer,
-      watchdog,
-      retryDelay = 500,
-      next = 0;
+      worker,
+      output,
+      reconnecting = false;
     try {
       mine = JSON.parse(localStorage.relayWishes || "[]");
     } catch {}
@@ -646,30 +644,29 @@
     function mineIn(ids) {
       return ids.some((id) => mine.includes(id));
     }
+    let catalogAt = -Infinity;
     async function refresh() {
       try {
-        const res = await fetch("/radio/state", { cache: "no-store" });
+        const path = performance.now() - catalogAt > 60000 ? "/radio/state" : "/radio/live";
+        const res = await fetch(path, { cache: "no-store" });
         if (!res.ok) throw Error();
         const data = await res.json();
-        if (
-          JSON.stringify(data.tracks) !== JSON.stringify(tracks) ||
-          !tracks.length
-        ) {
+        if (data.tracks?.length) catalogAt = performance.now();
+        if (data.tracks && (JSON.stringify(data.tracks) !== JSON.stringify(tracks) || !tracks.length)) {
           tracks = data.tracks;
           library();
         }
         live = data.live;
-        $("now").textContent =
-          retryDelay !== 500
-            ? "Reconnecting to the live mix…"
-            : live
-                .map((t) =>
-                  [t.title, t.artist, Math.round(t.bpm) + " BPM"]
-                    .filter(Boolean)
-                    .join(" · "),
-                )
-                .join(" + ") ||
-              (ctx ? "Getting the set ready…" : "One live set for everyone");
+        $("now").textContent = reconnecting
+          ? "Reconnecting to the live mix…"
+          : live
+              .map((t) =>
+                [t.title, t.artist, Math.round(t.bpm) + " BPM"]
+                  .filter(Boolean)
+                  .join(" · "),
+              )
+              .join(" + ") ||
+            (ctx ? "Getting the set ready…" : "One live set for everyone");
         $("board").replaceChildren(
           ...data.board.map((g) => {
             const t = tracks.find((t) => t.track_id === g.track);
@@ -848,69 +845,44 @@
       refresh();
     };
     function stop() {
-      clearTimeout(reconnectTimer);
-      clearInterval(watchdog);
-      retryDelay = 500;
-      const old = socket;
-      socket = null;
-      old?.close();
+      worker?.terminate();
+      worker = null;
+      output?.disconnect();
+      output = null;
       ctx?.close();
       ctx = null;
-      next = 0;
+      reconnecting = false;
       document.body.classList.remove("on");
       $("play").textContent = "▶ Tune in";
     }
-    function connect() {
-      if (!ctx) return;
-      const ws = (socket = new WebSocket(
-        (location.protocol === "https:" ? "wss://" : "ws://") +
-          location.host +
-          "/radio/audio",
-      ));
-      ws.binaryType = "arraybuffer";
-      let lastPacket = performance.now();
-      function reconnect() {
-        if (socket !== ws) return;
-        socket = null;
-        clearInterval(watchdog);
-        ws.close();
-        $("play").textContent = "■ Stop";
-        $("now").textContent = "Reconnecting to the live mix…";
-        reconnectTimer = setTimeout(connect, retryDelay);
-        retryDelay = Math.min(8000, retryDelay * 2);
-      }
-      // Mobile network changes can leave a socket open without delivering audio.
-      watchdog = setInterval(() => {
-        if (performance.now() - lastPacket > 6000) reconnect();
-      }, 2000);
-      ws.onclose = reconnect;
-      ws.onerror = reconnect;
-      ws.onmessage = ({ data }) => {
-        if (ws !== socket) return;
-        lastPacket = performance.now();
-        if (retryDelay !== 500) {
-          retryDelay = 500;
-          $("play").textContent = "Ⅱ Pause";
-          refresh();
-        }
-        if (ctx.state !== "running" || next > ctx.currentTime + 1) return;
-        const pcm = new Int16Array(data, 4),
-          buf = ctx.createBuffer(
-            2,
-            pcm.length / 2,
-            new DataView(data).getUint32(0, true),
-          );
-        for (let i = 0; i < 2; i++) {
-          const ch = buf.getChannelData(i);
-          for (let n = 0; n < ch.length; n++) ch[n] = pcm[2 * n + i] / 32768;
-        }
-        const src = ctx.createBufferSource();
-        src.buffer = buf;
-        src.connect(ctx.destination);
-        if (next < ctx.currentTime + 0.01) next = ctx.currentTime + 0.22;
-        src.start(next);
-        next += buf.duration;
+    async function connect(session) {
+      await session.audioWorklet.addModule("/radio/output.js");
+      if (ctx !== session) return;
+      output = new AudioWorkletNode(session, "radio-output", {
+        numberOfInputs: 0,
+        numberOfOutputs: 1,
+        outputChannelCount: [2],
+      });
+      output.connect(session.destination);
+      const { port1, port2 } = new MessageChannel();
+      output.port.postMessage(port1, [port1]);
+      worker = new Worker("/radio/worker.js");
+      worker.onmessage = ({ data }) => {
+        if (ctx !== session) return;
+        reconnecting = data !== "live";
+        $("play").textContent = reconnecting ? "■ Stop" : "Ⅱ Pause";
+        refresh();
       };
+      worker.onerror = () => {
+        if (ctx !== session) return;
+        stop();
+        $("notice").textContent = "Audio was interrupted. Try tuning in again.";
+      };
+      const url =
+        (location.protocol === "https:" ? "wss://" : "ws://") +
+        location.host +
+        "/radio/audio";
+      worker.postMessage({ url, port: port2 }, [port2]);
     }
     document.addEventListener("visibilitychange", () => {
       if (!document.hidden && ctx && !phone.open) ctx.resume();
@@ -923,7 +895,7 @@
         if (ctx !== session) return;
         $("play").textContent = "Ⅱ Pause";
         document.body.classList.add("on");
-        connect();
+        await connect(session);
         refresh();
       } catch {
         stop();

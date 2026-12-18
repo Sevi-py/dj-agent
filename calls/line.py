@@ -287,17 +287,26 @@ class Line:
             page = (ROOT / "crates/dj-server/src/radio.html").read_text()
             return web.Response(text=page.replace("<!--phone-->", '<a href="/phone">Call</a>'), content_type="text/html")
         async with aiohttp.ClientSession() as http:
-            if req.path == "/radio/audio":
+            if req.path in ("/radio/audio", "/radio/audio/opus"):
                 ws = web.WebSocketResponse()
                 await ws.prepare(req)
-                async with http.ws_connect(ENGINE + "/radio/audio") as source:
-                    async for msg in source:
-                        if msg.type == aiohttp.WSMsgType.BINARY:
-                            await ws.send_bytes(msg.data)
+                async with http.ws_connect(ENGINE + req.path) as source:
+                    async def feedback():
+                        async for incoming in ws:
+                            if incoming.type == aiohttp.WSMsgType.TEXT:
+                                await source.send_str(incoming.data)
+                        await source.close()
+                    task = asyncio.create_task(feedback())
+                    try:
+                        async for msg in source:
+                            if msg.type == aiohttp.WSMsgType.BINARY:
+                                await ws.send_bytes(msg.data)
+                    finally:
+                        task.cancel()
                 return ws
             async with http.request(req.method, ENGINE + req.path, data=await req.read(),
                                     headers={"Content-Type": "application/json"}, allow_redirects=False) as response:
-                return web.Response(body=await response.read(), content_type="application/json", status=response.status)
+                return web.Response(body=await response.read(), content_type=response.content_type, status=response.status)
 
     async def page(self, _req: web.Request) -> web.StreamResponse:
         return web.FileResponse(Path(__file__).with_name("call.html"), headers={"Cache-Control": "no-cache"})
@@ -433,7 +442,8 @@ async def main() -> None:
         if not HOSTED:
             app.add_routes([
                 web.get("/", line.radio), web.get("/radio", line.radio),
-                web.get("/radio/audio", line.radio), web.get("/radio/state", line.radio),
+                web.get("/radio/live", line.radio), web.get("/radio/worker.js", line.radio), web.get("/radio/output.js", line.radio),
+                web.get("/radio/audio/opus", line.radio), web.get("/radio/audio", line.radio), web.get("/radio/state", line.radio),
                 web.post("/radio/chat", line.radio), web.post("/radio/request", line.radio),
                 web.get("/phone", line.page), web.get("/radio/phone", line.page),
                 web.post("/radio/call", line.call),

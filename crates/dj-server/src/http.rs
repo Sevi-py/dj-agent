@@ -86,8 +86,13 @@ pub fn router(sessions: Arc<Sessions>, web_dist: Option<PathBuf>) -> Router {
         .route("/radio/call", post(radio::call))
         .route("/radio/phone", get(|| async { Html(include_str!("../../../calls/call.html")) }))
         .route("/radio/state", get(radio::state))
+        .route("/radio/live", get(radio::live_state))
         .route("/radio/request", post(radio::submit).layer(DefaultBodyLimit::max(2048)))
         .route("/radio/audio", get(audio))
+        .route("/radio/audio/opus", get(compressed_audio))
+        .route("/radio/worker.js", get(|| async { ([(header::CONTENT_TYPE, "text/javascript")], include_str!("radio-worker.js")) }))
+        .route("/radio/output.js", get(|| async { ([(header::CONTENT_TYPE, "text/javascript")], include_str!("radio-output.js")) }))
+        .layer(CompressionLayer::new())
         .layer(Extension(sessions.root.clone()))
         .layer(middleware::from_fn(guard_origin));
     router
@@ -305,6 +310,12 @@ fn audio_stream(app: Arc<App>, upgrade: WebSocketUpgrade, mut codec: Option<opus
             tokio::select! {
                 incoming = socket.recv() => match incoming {
                     Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
+                    Some(Ok(Message::Text(text))) if codec.is_some() => {
+                        let Ok(rate @ (32 | 48 | 64 | 96 | 128 | 160)) = text.parse::<i32>() else { break };
+                        if let Some(encoder) = codec.as_mut() {
+                            let _ = encoder.set_bitrate(opus::Bitrate::Bits(rate * 1000));
+                        }
+                    }
                     _ => break,
                 },
                 packet = feed.recv() => match packet {
