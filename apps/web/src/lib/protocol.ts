@@ -129,7 +129,7 @@ export interface ScheduledInfo {
 export interface EngineState {
   mix: {
     from: DeckId
-    style: 'beat_trade' | 'bass_swap' | 'vocal_relay' | 'echo_drop' | 'tempo_bridge' | 'filter_sweep'
+    style: 'beat_trade' | 'bass_swap' | 'vocal_relay' | 'echo_drop' | 'tempo_blend' | 'tempo_bridge' | 'filter_sweep'
     beats: number
     cue_seconds: number
     starts_in: number

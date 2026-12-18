@@ -2,7 +2,7 @@
 //! two track id prefixes and a destination for 48 kHz stereo s16le audio.
 use anyhow::{ensure, Context, Result};
 use dj_core::{
-    buffer::{PcmBuffer, TrackBuffers},
+    buffer::{PcmBuffer, StemBuffers, TrackBuffers},
     decode::{decode_file, resample},
     library::Track,
     protocol::DeckTrack,
@@ -47,6 +47,31 @@ fn main() -> Result<()> {
             key: t.key.clone(),
             camelot: t.camelot.clone(),
         };
+        let dir = Path::new("data/stems").join(&t.id);
+        let stems = if dir.join("inst.flac").is_file() {
+            let read = |name| -> Result<_> {
+                Ok(PcmBuffer::from_decoded(&resample(
+                    decode_file(&dir.join(name))?,
+                    48000,
+                )?))
+            };
+            let gain = fs::read(dir.join("stems.json"))
+                .ok()
+                .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+                .and_then(|v| v.get("gain")?.as_f64())
+                .filter(|g| (0.05..=1.0).contains(g))
+                .map_or(1.0, |g| 1.0 / g as f32);
+            Some(Arc::new(StemBuffers {
+                stems: [
+                    read("vocals.flac")?,
+                    read("drums.flac")?,
+                    read("inst.flac")?,
+                ],
+                gain,
+            }))
+        } else {
+            None
+        };
         engine.install_track(
             deck,
             track,
@@ -54,7 +79,7 @@ fn main() -> Result<()> {
                 sample_rate: 48000,
                 main,
             }),
-            None,
+            stems,
         );
     }
     let apply = |e: &mut Engine, c| -> Result<()> {

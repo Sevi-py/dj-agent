@@ -401,6 +401,7 @@ pub enum MixStyle {
     BassSwap,
     VocalRelay,
     EchoDrop,
+    TempoBlend,
     TempoBridge,
     FilterSweep,
 }

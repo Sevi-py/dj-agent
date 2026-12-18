@@ -537,3 +537,44 @@ fn compatible_grooves_trade_phrases_then_beats() {
     assert_eq!(e.peek().crossfader, 1.0);
     assert_eq!(e.peek().decks[0].echo.wet, 0.0);
 }
+
+#[test]
+fn moderate_tempo_gap_layers_both_songs_before_handoff() {
+    let mut e = Engine::new(SR);
+    load(&mut e, A, 125.995, 0.0, sine(220.0));
+    load(&mut e, B, 138.0, 0.0, sine(440.0));
+    ok(&mut e, Command::Play { deck: A });
+    ok(&mut e, Command::AutoMix { outro: false });
+    let plan = e.peek().mix.unwrap();
+    assert!(matches!(plan.style, MixStyle::TempoBlend));
+    assert_eq!(plan.beats, 16.0);
+    run(&mut e, 3.6);
+    let s = e.peek();
+    assert!(s.decks.iter().all(|d| d.playing && d.level[0] > 0.1));
+    assert!(s.crossfader.abs() < 0.1);
+    assert!((e.deck(A).effective_bpm() - e.deck(B).effective_bpm()).abs() < 0.001);
+    assert!((e.deck(A).beat() - e.deck(B).beat()).abs() < 0.01);
+    assert!((126.0..138.0).contains(&e.deck(B).effective_bpm()));
+    run(&mut e, 4.3);
+    assert!(e.peek().mix.is_none() && !e.deck(A).playing && e.deck(B).playing);
+    assert_eq!(e.deck(B).tempo, 0.0);
+    assert_eq!(e.deck(A).tempo, 0.0);
+    assert_eq!(e.peek().decks[0].stems.inst, 1.0);
+}
+
+#[test]
+fn cancelled_tempo_blend_restores_both_speeds_and_cue() {
+    let mut e = Engine::new(SR);
+    load(&mut e, A, 126.0, 0.0, |_| 0.1);
+    load(&mut e, B, 138.0, 0.0, |_| 0.1);
+    ok(&mut e, Command::Play { deck: B });
+    ok(&mut e, Command::AutoMix { outro: false });
+    run(&mut e, 3.0);
+    assert!(e.deck(A).tempo > 0.0 && e.deck(B).tempo < 0.0);
+    ok(&mut e, Command::CancelMix);
+    run(&mut e, 0.1);
+    assert_eq!(e.deck(B).tempo, 0.0);
+    assert_eq!(e.deck(A).tempo, 0.0);
+    assert_eq!(e.deck(A).pos, 0.0);
+    assert!(e.deck(B).playing && !e.deck(A).playing);
+}

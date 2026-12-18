@@ -17,7 +17,7 @@ pub(super) struct Mix {
 
 #[derive(Clone, Copy)]
 struct Saved {
-    params: [(Param, f32); 7],
+    params: [(Param, f32); 8],
     master: Option<DeckId>,
     locks: [bool; 2],
     position: f64,
@@ -113,11 +113,12 @@ impl Engine {
             .map(|(_, last)| a.beat_at(last as f64))
             .unwrap_or(end);
         let matched = self.tempo_to_match(b.id, a.effective_bpm());
-        // Avoid forcing distant tempos together. Land a short echo cut on the bar instead.
+        // Moderate gaps can be closed while both decks play in lockstep.
         let distant = matched.abs() > 8.0;
         let landing_tempo = self.tempo_to_match(a.id, b.track_bpm());
         let bridge = distant && (landing_tempo - a.tempo).abs() <= 23.0;
-        let tempo = if distant { 0.0 } else { matched };
+        let overlap = bridge && matched.abs() <= 14.0;
+        let tempo = if distant && !overlap { 0.0 } else { matched };
         let available =
             b.secs(b.frames() - cue) / (1.0 + tempo as f64 / 100.0) * a.effective_bpm() / 60.0;
         let room = (end - now - 0.25).min(available - 1.0);
@@ -134,7 +135,9 @@ impl Engine {
             .as_deref()
             .zip(b.track.as_ref().unwrap().camelot.as_deref())
             .is_some_and(|(x, y)| compatible(x, y));
-        let desired = if bridge {
+        let desired = if overlap {
+            16.0
+        } else if bridge {
             8.0
         } else if distant {
             4.0
@@ -161,7 +164,9 @@ impl Engine {
         };
         let incoming = energy(b, b.beat_at(cue));
         let outgoing = energy(a, start);
-        let style = if bridge && beats >= 8.0 {
+        let style = if overlap && beats >= 8.0 {
+            MixStyle::TempoBlend
+        } else if bridge && beats >= 8.0 {
             MixStyle::TempoBridge
         } else if distant || beats < 8.0 {
             MixStyle::EchoDrop
@@ -185,7 +190,7 @@ impl Engine {
             beats,
             style,
             cue,
-            tempo,
+            tempo: if distant && beats < 8.0 { 0.0 } else { tempo },
             landing_tempo,
             saved: None,
         });
@@ -258,6 +263,7 @@ impl Engine {
                     Param::EchoWet { deck: from },
                     Param::StemVocals { deck: from },
                     Param::StemVocals { deck: to },
+                    Param::StemInst { deck: from },
                 ]
                 .map(|p| (p, self.param_value(p)));
                 let s = Saved {
@@ -292,9 +298,23 @@ impl Engine {
             let x = ((t - lo) / (hi - lo)).clamp(0.0, 1.0);
             x * x * (3.0 - 2.0 * x)
         };
-        let [(low_a, la), (low_b, lb), (filter_a, fa), (filter_b, fb), (echo, wet), (voc_a, va), (voc_b, vb)] =
+        let [(low_a, la), (low_b, lb), (filter_a, fa), (filter_b, fb), (echo, wet), (voc_a, va), (voc_b, vb), (inst_a, ia)] =
             saved.params;
         let blend = match m.style {
+            MixStyle::TempoBlend => {
+                // Both rates follow the same BPM curve. Finish at the incoming
+                // record's native speed and clear space for its instrumental.
+                let shift = glide(0.08, 0.94);
+                self.deck_mut(from).tempo =
+                    saved.outgoing_tempo + (m.landing_tempo - saved.outgoing_tempo) * shift;
+                self.deck_mut(to).tempo = m.tempo * (1.0 - shift);
+                self.set_param_value(inst_a, ia * (1.0 - glide(0.10, 0.57)));
+                self.set_param_value(low_a, la - 22.0 * glide(0.44, 0.80));
+                self.set_param_value(low_b, lb - 20.0 * (1.0 - glide(0.38, 0.62)));
+                self.set_param_value(voc_b, vb * glide(0.62, 0.88));
+                self.set_param_value(echo, wet.max(0.22 * glide(0.62, 0.90)));
+                0.5 * (glide(0.0, 0.47) + glide(0.58, 1.0))
+            }
             MixStyle::TempoBridge | MixStyle::EchoDrop => {
                 if matches!(m.style, MixStyle::TempoBridge) {
                     self.deck_mut(from).tempo = saved.outgoing_tempo
