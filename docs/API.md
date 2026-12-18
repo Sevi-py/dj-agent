@@ -1,0 +1,48 @@
+# Engine API
+
+The Rust server (`crates/dj-server`) listens on `http://127.0.0.1:7878` by default.
+Types live in `crates/dj-core/src/protocol.rs` + `library.rs` and are mirrored in
+`apps/web/src/lib/protocol.ts`.
+
+## HTTP
+
+| Method | Path | Body / Result |
+| --- | --- | --- |
+| GET | `/api/health` | `{ ok: true }` |
+| GET | `/api/state` | `EngineState` |
+| POST | `/api/command` | `Command` → `CommandResult` |
+| POST | `/api/commands` | `Command[]` → `CommandResult[]` (applied in order) |
+| GET | `/api/schema` | JSON Schema of `Command` (ready to turn into LLM tool definitions) |
+| GET | `/api/tracks` | `Track[]` |
+| GET | `/api/tracks/{id}/waveform` | `Waveform` (100 points/s) |
+| POST | `/api/tracks/upload` | multipart (`file` fields) → `Track[]` |
+| POST | `/api/library/rescan` | → `Track[]` |
+| POST | `/api/tracks/{id}/stems` | start stem separation on Colab → `Job` |
+| GET | `/api/jobs` | `Job[]` |
+| GET | `/api/stems/backend` | `StemBackendInfo` |
+
+## WebSocket `/api/ws`
+
+Server → client (`ServerMessage`):
+
+- `{ "type": "state", "state": EngineState }` about 30× per second
+- `{ "type": "library", "tracks": Track[] }` on connect and on change
+- `{ "type": "jobs", "jobs": Job[] }` on connect and on change
+- `{ "type": "log", "level", "message", "ts" }`
+- `{ "type": "ack", "id", "result" }` for commands sent with an `id`
+
+Client → server (`ClientMessage`):
+
+- `{ "type": "command", "id"?: "abc", "command": Command }`
+
+## Command examples
+
+```jsonc
+{ "type": "load", "deck": "a", "track_id": "..." }
+{ "type": "toggle_play", "deck": "a" }
+{ "type": "sync", "deck": "b" }
+{ "type": "set_param", "param": { "kind": "eq_low", "deck": "a" }, "value": -40 }
+{ "type": "ramp", "param": { "kind": "crossfader" }, "to": 1, "duration": { "unit": "beats", "value": 32 }, "curve": "smooth" }
+{ "type": "schedule", "trigger": { "at": "next_beat_multiple", "deck": "a", "every": 16 },
+  "command": { "type": "play", "deck": "b" }, "label": "drop B on the phrase" }
+```

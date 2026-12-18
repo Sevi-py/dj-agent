@@ -1,0 +1,18 @@
+[package]
+name = "dj-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Real-time two-deck DJ engine: decoding, analysis, DSP, mixing and the command protocol."
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+schemars.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+parking_lot.workspace = true
+cpal = "0.18"
+symphonia = { version = "0.6", features = ["all"] }
+rustfft = "6"
+rubato = "*"

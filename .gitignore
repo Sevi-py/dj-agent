@@ -1,0 +1,22 @@
+# Music + generated data: never commit
+/library/
+/data/
+*.mp3
+*.flac
+*.wav
+*.m4a
+*.aiff
+*.ogg
+
+# Rust
+/target/
+
+# Node
+node_modules/
+dist/
+.tanstack/
+*.local
+
+# Misc
+.env
+.DS_Store
