@@ -285,7 +285,7 @@ class Line:
     async def radio(self, req: web.Request) -> web.StreamResponse:
         if req.path in ("/", "/radio"):
             page = (ROOT / "crates/dj-server/src/radio.html").read_text()
-            return web.Response(text=page.replace("<!--phone-->", '<a href="/phone">Call</a>'), content_type="text/html")
+            return web.Response(text=page, content_type="text/html")
         async with aiohttp.ClientSession() as http:
             if req.path in ("/radio/audio", "/radio/audio/opus"):
                 ws = web.WebSocketResponse()

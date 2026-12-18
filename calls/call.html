@@ -7,20 +7,20 @@
 <meta name="robots" content="noindex">
 <title>Call the DJ</title>
 <style>
-  :root { color-scheme: dark; --a: #22d3ee; --b: #ff4f9a; --muted: #8b94a7; --level: 0; }
+  :root { color-scheme: dark; --a: #ffed88; --b: #ff795f; --muted: #bbc0da; --level: 0; }
   * { box-sizing: border-box; margin: 0; }
   body {
     min-height: 100dvh; display: flex; flex-direction: column; align-items: center; justify-content: space-between;
-    gap: 24px; padding: max(48px, env(safe-area-inset-top)) 24px max(40px, env(safe-area-inset-bottom));
+    gap: 14px; padding: max(44px, env(safe-area-inset-top)) 18px max(18px, env(safe-area-inset-bottom));
     background: #06070a; color: #e9edf5; text-align: center;
     font: 17px/1.45 ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   }
-  h1 { font-size: 40px; line-height: 1.1; letter-spacing: -.03em; }
+  h1 { font-size: clamp(26px, 6dvh, 38px); line-height: 1.1; letter-spacing: -.03em; }
   #status { margin-top: 10px; color: var(--muted); min-height: 1.45em; }
   #status.error { color: #ff8aa0; }
   /* The record: spins while the line is open, its rim swells with the DJ's voice. */
   .record {
-    width: min(66vw, 300px); aspect-ratio: 1; border-radius: 50%; position: relative;
+    width: min(60vw, 32dvh, 260px); aspect-ratio: 1; border-radius: 50%; position: relative;
     background: repeating-radial-gradient(circle, #14171e 0 2px, #0c0e13 2px 5px);
     box-shadow: 0 0 0 calc(2px + var(--level) * 16px) color-mix(in oklab, var(--a) 55%, transparent);
     transition: box-shadow .08s linear;
@@ -31,15 +31,15 @@
   }
   .record::after {
     content: ''; position: absolute; inset: 33%; border-radius: 50%;
-    background: radial-gradient(circle, #06070a 0 9%, transparent 10%), linear-gradient(90deg, var(--a) 50%, var(--b) 50%);
+    background: radial-gradient(circle, #06070a 0 9%, transparent 10%), repeating-conic-gradient(var(--a) 0 9deg, var(--b) 9deg 18deg);
   }
   .live .record { animation: spin 1.8s linear infinite; }
   @keyframes spin { to { rotate: 360deg; } }
   @media (prefers-reduced-motion: reduce) { .live .record { animation: none; } }
-  #captions { min-height: 4.4em; max-width: 34ch; font-size: 19px; text-wrap: balance; }
+  #captions { min-height: 3em; max-height: 16dvh; overflow:auto; overflow-wrap:anywhere; max-width: 34ch; font-size: 17px; text-wrap: balance; }
   button {
     width: 100%; max-width: 360px; min-height: 60px; border: 0; border-radius: 16px; cursor: pointer;
-    font: 700 19px/1 inherit; font-family: inherit; color: #06070a; background: #34d399;
+    font-weight:700;font-size:18px; font-family: inherit; color: #06070a; background: #ffed88;
   }
   button:disabled { opacity: .55; }
   .live button { background: #f43f5e; color: #fff; }
@@ -56,7 +56,7 @@
   <p id="captions" aria-live="polite"></p>
   <div style="width:100%">
     <button id="call">Call now</button>
-    <small>You’ll be talking to an AI. Your voice is processed to answer your call.</small>
+    <small>You’re calling an AI DJ using Mazed. Your voice is processed to answer the call.</small>
   </div>
 <script>
 const $ = (id) => document.getElementById(id)
@@ -137,7 +137,10 @@ async function call() {
     let text = ''
     for await (const part of reader) {
       text += part
-      if (room === r) $('captions').textContent = text
+      if (room === r) {
+        $('captions').textContent = text
+        $('captions').scrollTop = $('captions').scrollHeight
+      }
     }
   })
   try {

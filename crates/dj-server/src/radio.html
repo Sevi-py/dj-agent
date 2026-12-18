@@ -32,15 +32,13 @@
     header,
     nav,
     .row,
-    .actions,
     .tools {
       display: flex;
       align-items: center;
       gap: 14px;
     }
     header,
-    .row,
-    .actions {
+    .row {
       justify-content: space-between;
     }
     header {
@@ -90,7 +88,7 @@
     h1 {
       font-size: clamp(56px, 8vw, 108px);
       line-height: 0.89;
-      letter-spacing: -0.08em;
+      letter-spacing: -0.055em;
       margin: 0 0 24px;
       max-width: 65%;
     }
@@ -190,6 +188,52 @@
       font-size: 14px;
       overflow-wrap: anywhere;
     }
+    #mic {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      margin-top: 14px;
+      padding: 18px 26px;
+      border-radius: 20px;
+      background: var(--sun);
+      color: var(--ink);
+      text-align: left;
+    }
+    #mic svg {
+      flex: none;
+      width: 52px;
+      height: 52px;
+      padding: 14px;
+      border-radius: 50%;
+      background: var(--blue);
+      color: white;
+    }
+    #mic strong {
+      display: block;
+      font-size: 23px;
+      letter-spacing: -0.8px;
+      line-height: 1.2;
+    }
+    #mic small {
+      color: inherit;
+      font-weight: 400;
+      margin-top: 3px;
+    }
+    #mic .start {
+      margin-left: auto;
+      background: var(--ink);
+      color: white;
+      border-radius: 32px;
+      padding: 12px 22px;
+      white-space: nowrap;
+    }
+    #mic .arrow {
+      display: none;
+    }
+    #play {
+      flex-shrink: 0;
+    }
     .grid {
       display: grid;
       grid-template-columns: minmax(0, 1.08fr) minmax(0, 1fr);
@@ -212,7 +256,10 @@
       margin-top: 18px;
       border: 1px solid #b9bfdf;
       background: white;
-      padding: 14px;
+      display: flex;
+      align-items: flex-end;
+      gap: 8px;
+      padding: 10px;
       border-radius: 18px;
     }
     form:focus-within,
@@ -237,17 +284,16 @@
       resize: none;
       field-sizing: content;
       max-height: 14em;
-      margin-bottom: 8px;
-      min-height: 74px;
-      padding: 3px;
+      min-width: 0;
+      min-height: 46px;
+      padding: 11px 6px;
       background: transparent;
     }
-    .actions button,
+    #send,
     .ideas button,
     .row button {
       font-size: 14px;
     }
-    .secondary,
     .ideas button,
     .row button {
       background: #e8eaff;
@@ -266,6 +312,9 @@
       color: #2435af;
       font-weight: 600;
       min-height: 20px;
+    }
+    #notice:empty {
+      display: none;
     }
     .row {
       border-bottom: 1px solid #dcdff0;
@@ -293,7 +342,7 @@
       overflow: auto;
     }
     .empty {
-      margin: 24px 0;
+      margin: 18px 0;
       padding: 22px;
       background: #eceeff;
       border-radius: 16px;
@@ -332,7 +381,7 @@
         height: 62px;
       }
       nav {
-        gap: 10px;
+        gap: clamp(8px, 2.7vw, 16px);
       }
       nav a {
         font-size: 13px;
@@ -342,7 +391,8 @@
         height: 20px;
       }
       b.brand {
-        font-size: 19px;
+        white-space: nowrap;
+        font-size: clamp(16px, 4.8vw, 20px);
       }
       .grid {
         display: block;
@@ -352,23 +402,20 @@
         margin-top: 22px;
       }
       h1 {
-        font-size: clamp(44px, 11vw, 70px);
+        font-size: clamp(36px, 11vw, 70px);
+        max-width: 72%;
+        margin-bottom: 20px;
       }
       h2 {
         font-size: 25px;
       }
-      .disc {
-        width: 62%;
-        top: 18%;
-        right: -25%;
-      }
+
       section p,
       .tools {
         max-width: 100%;
       }
       section p {
         font-size: 16px;
-        max-width: 84%;
       }
       .tools {
         margin-top: 20px;
@@ -377,11 +424,95 @@
         min-width: 114px;
         padding: 12px;
       }
-      .actions {
-        gap: 6px;
+      #mic {
+        padding: 16px 14px;
+        gap: 11px;
+        margin-top: 10px;
+        border-radius: 18px;
       }
-      .actions button {
-        padding: 12px;
+      #mic strong {
+        font-size: 20px;
+      }
+      #mic small {
+        font-size: 13px;
+        line-height: 1.35;
+      }
+      #mic svg {
+        width: 44px;
+        height: 44px;
+        padding: 11px;
+      }
+      #mic .start {
+        display: none;
+      }
+      #mic .arrow {
+        display: block;
+        margin-left: auto;
+        font-size: 26px;
+      }
+      #send {
+        padding: 12px 17px;
+      }
+      .ideas {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 8px;
+      }
+      .ideas button,
+      .row button,
+      nav a {
+        min-height: 44px;
+      }
+      nav a {
+        display: flex;
+        align-items: center;
+      }
+      #songs .row {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        gap: 4px 12px;
+      }
+      #songs .row:before {
+        display: none;
+      }
+      #songs .row button {
+        grid-column: 2;
+        grid-row: 1/3;
+      }
+      #songs .row em {
+        grid-column: 1;
+        font-size: 13px;
+      }
+      #board .row {
+        flex-direction: column;
+        align-items: flex-start;
+      }
+      #board {
+        max-height: 48dvh;
+      }
+      #library,
+      #requests,
+      aside {
+        scroll-margin-top: 16px;
+      }
+      section {
+        padding: 22px 18px;
+        border-radius: 20px;
+      }
+      section p {
+        max-width: 100%;
+      }
+      .disc {
+        width: min(54%, 238px);
+        right: -19%;
+        top: 10%;
+      }
+
+      #now {
+        font-size: 13px;
+      }
+      #library > .row {
+        padding-top: 0;
       }
       .row {
         gap: 9px;
@@ -414,7 +545,11 @@
       max-width: 90%;
       font-size: 15px;
       overflow-wrap: anywhere;
-      white-space: pre-wrap;
+      white-space: pre-line;
+      flex-shrink: 0;
+    }
+    #chat .greeting {
+      white-space: normal;
     }
     .host {
       align-self: flex-start;
@@ -452,6 +587,8 @@
     }
     #phone {
       width: min(440px, 96vw);
+      max-width: 96vw;
+      max-height: 96dvh;
       height: min(740px, 94dvh);
       border: 0;
       padding: 0;
@@ -467,6 +604,7 @@
       height: 100%;
       display: block;
     }
+    #close:focus-visible {outline-color:white}
     #close {
       position: absolute;
       top: 10px;
@@ -480,7 +618,8 @@
   <header>
     <b class="brand">Relay Radio</b>
     <nav>
-      <a href="#requests">Requests</a><a href="#library">Songs</a><!--phone-->
+      <a href="#requests">Chat</a><a href="#board-title">Requests</a
+      ><a href="#library">Songs</a>
     </nav>
   </header>
   <main>
@@ -496,6 +635,27 @@
         <div id="now">One live set for everyone</div>
       </div>
     </section>
+    <button id="mic" aria-haspopup="dialog" aria-controls="phone">
+      <svg
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        aria-hidden="true"
+      >
+        <path
+          d="M22 16.9v3a2 2 0 0 1-2.18 2 19.8 19.8 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.8 19.8 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.13.96.36 1.9.69 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.91.33 1.85.56 2.81.69A2 2 0 0 1 22 16.9Z"
+        />
+      </svg>
+      <span
+        ><strong>Call the DJ</strong
+        ><small>Talk live and request a song using <b>Mazed</b>.</small></span
+      >
+      <span class="start">Start voice call</span
+      ><span class="arrow" aria-hidden="true">›</span>
+    </button>
     <div class="grid" id="requests">
       <article>
         <h2>Chat with the DJ</h2>
@@ -503,24 +663,22 @@
           Your chat stays private. Only confirmed requests go on the board.
         </p>
         <div id="chat" role="log" aria-label="DJ chat">
-          <p class="host">
-            What are you in the mood for? Give me a genre and I’ll pull a few
-            tracks, or tell me how you want the next mix to sound.
+          <p class="host greeting">
+            What are you in the mood for? Give me a genre and I’ll suggest a few
+            tracks.
           </p>
         </div>
         <div id="choices"></div>
         <form>
           <textarea
             id="wish"
+            rows="1"
             aria-label="Message the DJ"
             maxlength="240"
             required
             placeholder="Got any disco?"
           ></textarea>
-          <div class="actions">
-            <button type="button" class="secondary" id="mic">Call DJ</button
-            ><button id="send">Send</button>
-          </div>
+          <button id="send">Send</button>
         </form>
         <div class="ideas">
           <button>Vocal mashup</button><button>Long blend</button
@@ -529,7 +687,7 @@
         <small role="status" id="notice"></small>
       </article>
       <aside>
-        <h2>Request board</h2>
+        <h2 id="board-title">Request board</h2>
         <p class="hint">
           Matching requests join forces. Timing shifts with the mix.
         </p>
@@ -647,12 +805,19 @@
     let catalogAt = -Infinity;
     async function refresh() {
       try {
-        const path = performance.now() - catalogAt > 60000 ? "/radio/state" : "/radio/live";
+        const path =
+          performance.now() - catalogAt > 60000
+            ? "/radio/state"
+            : "/radio/live";
         const res = await fetch(path, { cache: "no-store" });
         if (!res.ok) throw Error();
         const data = await res.json();
         if (data.tracks?.length) catalogAt = performance.now();
-        if (data.tracks && (JSON.stringify(data.tracks) !== JSON.stringify(tracks) || !tracks.length)) {
+        if (
+          data.tracks &&
+          (JSON.stringify(data.tracks) !== JSON.stringify(tracks) ||
+            !tracks.length)
+        ) {
           tracks = data.tracks;
           library();
         }
@@ -694,7 +859,7 @@
         if (!data.board.length) {
           const empty = el(
             "p",
-            "The first pick is yours. Choose a song below or send a mix idea.",
+            "No requests yet. Pick a song below or ask the DJ for ideas.",
           );
           empty.className = "empty";
           $("board").append(empty);
