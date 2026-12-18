@@ -79,20 +79,6 @@ def server(root, env):
         process.wait(timeout=10)
 
 
-def command(kind, **fields):
-    result = api("command", {"type": kind, **fields})
-    assert result["ok"], result
-
-
-def play_first():
-    tracks = {t["title"]: t for t in api("tracks")}
-    assert tracks["Orbit"]["genre"] == "House"
-    command("load", deck="a", track_id=tracks["Orbit"]["id"])
-    wait(lambda: api("state")["decks"][0]["track"])
-    command("play", deck="a")
-    return tracks
-
-
 def design(context):
     source, target = context["outgoing_deck"], context["incoming_deck"]
     moves = []
@@ -142,6 +128,10 @@ class Router(BaseHTTPRequestHandler):
         current = json.loads(messages[-1]["content"])
         assert "error" not in current, current.get("error")
         now = current["now"]
+        if not any(d["playing"] for d in now["decks"].values()):
+            assert "start_set" in tools and current["reply_to_user"]
+            assert any(m["content"] == "make a nice house set" for m in messages)
+            return "start_set", {"track_id": self.server.tracks["Orbit"]["id"], "volume": 0.85}
         queue = now["transitions"]
         if queue and queue[0]["status"] == "proposed":
             self.server.approved.append(queue[0]["to"])
@@ -180,7 +170,13 @@ def smoke():
                    DJ_OPENROUTER_BASE_URL=f"http://127.0.0.1:{router.server_port}/api/v1",
                    DJ_AGENT_REQUESTS_PER_HOUR="16")
         with server(root, env):
-            router.tracks = play_first()
+            router.tracks = {t["title"]: t for t in api("tracks")}
+            assert router.tracks["Orbit"]["genre"] == "House"
+            assert all(d["track"] is None for d in api("state")["decks"])
+            api("agent", {"message": "make a nice house set"})
+            wait(lambda: api("state")["decks"][0]["playing"])
+            opener = api("state")["decks"][0]
+            assert opener["track"]["title"] == "Orbit" and abs(opener["volume"] - 0.85) < 0.001
             saw_loop = saw_two = False
             start = time.monotonic()
             while time.monotonic() - start < 42:
@@ -197,7 +193,7 @@ def smoke():
                     assert abs(a["bpm"] - b["bpm"]) < 0.1
                 if a["track"]["title"] == "Tides" and a["playing"] and not b["playing"]:
                     assert saw_loop and saw_two and router.plans == router.approved == ["Neon", "Tides"]
-                    print("Passed two streamed approvals, lookahead, a beatmatched loop and two handoffs.")
+                    print("Passed chat-only startup, two streamed approvals, lookahead, a beatmatched loop and two handoffs.")
                     break
                 time.sleep(0.1)
             else:

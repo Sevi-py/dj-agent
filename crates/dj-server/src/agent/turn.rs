@@ -1,5 +1,7 @@
 //! One turn of the main DJ: its tool loop, the transition child and arming.
 
+mod opener;
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -10,6 +12,7 @@ use dj_core::library::{StemStatus, Track};
 use dj_core::performance::{self, Move, Plan};
 use dj_core::protocol::{Command, DeckId, DeckTrack, Param};
 use dj_core::Engine;
+use schemars::generate::SchemaSettings;
 use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -17,7 +20,7 @@ use serde_json::{json, Value};
 
 use super::booth::{self, Facts};
 use super::{backoff, clip, songs, End, Idea, Planned, Role};
-use crate::app::{deck_track, App};
+use crate::app::{deck_track, App, Prepared};
 
 const MAIN: &str = include_str!("../../../../prompts/main.md");
 const TRANSITION: &str = include_str!("../../../../prompts/transition.md");
@@ -100,7 +103,9 @@ struct Preview {
 }
 
 fn tool<T: JsonSchema>(name: &str, description: &str) -> Value {
-    let mut parameters = schemars::schema_for!(T).to_value();
+    // Inline, because not every provider follows `$ref`.
+    let settings = SchemaSettings::default().with(|s| s.inline_subschemas = true);
+    let mut parameters = settings.into_generator().into_root_schema_for::<T>().to_value();
     if let Some(p) = parameters.as_object_mut() {
         p.remove("$schema");
         p.remove("title");
@@ -112,8 +117,9 @@ fn function(name: &str, description: &str, parameters: Value) -> Value {
     json!({ "type": "function", "function": { "name": name, "description": description, "parameters": parameters } })
 }
 
-fn main_tools() -> Vec<Value> {
-    vec![
+/// `idle` adds the tools that get a set started.
+fn main_tools(idle: bool) -> Vec<Value> {
+    let mut tools = vec![
         tool::<songs::Search>("search_library", "Search song metadata. Best fit first."),
         tool::<GetSongs>("get_songs", "Get the metadata of specific songs."),
         tool::<PlanTransition>(
@@ -129,7 +135,11 @@ fn main_tools() -> Vec<Value> {
             "Drop a transition that hasn't started, along with the one after it.",
         ),
         tool::<Sleep>("sleep", "End this turn and wake up later. The user and deck changes wake you earlier."),
-    ]
+    ];
+    if idle {
+        tools.extend(opener::tools());
+    }
+    tools
 }
 
 fn child_tools() -> [Value; 2] {
@@ -334,7 +344,6 @@ fn taken(facts: &Facts, queue: &[Planned]) -> Vec<String> {
 
 pub async fn run(app: &Arc<App>, epoch: u64) -> Result<End> {
     let replying = app.agent.inner.lock().reply_due;
-    let tools = main_tools();
     let mut shown = Vec::new();
     let Some(mut messages) = opening(app, &mut shown) else {
         return Ok(End::Sleep(Duration::from_secs(30)));
@@ -346,6 +355,7 @@ pub async fn run(app: &Arc<App>, epoch: u64) -> Result<End> {
             break;
         }
         app.agent.set_status("Thinking");
+        let tools = main_tools(opener::available(app, epoch));
         let reply = ask_main(app, &messages, &tools).await?;
         let calls = calls(&reply);
         messages.push(reply);
@@ -424,6 +434,7 @@ async fn call(
         }
         "approve_transition" => approve(app, epoch, parse::<TransitionId>(args)?.id).await,
         "discard_transition" => discard(app, parse::<TransitionId>(args)?.id),
+        "start_set" | "load_song" | "set_channel_volume" => opener::call(app, epoch, name, args).await,
         "sleep" => {
             let seconds = parse::<Sleep>(args)?.seconds.clamp(5.0, 300.0);
             *nap = Some(Duration::from_secs_f64(if cfg!(test) { seconds / 1000.0 } else { seconds }));
@@ -691,6 +702,18 @@ fn propose(
 
 // ---------------------------------------------------------------- approval
 
+/// Decode a song and its stems without touching a deck, one at a time.
+async fn decode(app: &Arc<App>, track_id: &str) -> Result<Prepared> {
+    let slot = app.agent.decoding.clone().lock_owned().await;
+    let (worker, track_id) = (app.clone(), track_id.to_string());
+    tokio::task::spawn_blocking(move || {
+        let _slot = slot;
+        worker.prepare_blocking(&track_id)
+    })
+    .await
+    .context("decoder crashed")?
+}
+
 /// Decode off the engine lock, then recheck everything and arm in one locked step.
 pub(super) async fn approve(app: &Arc<App>, epoch: u64, id: u64) -> Result<Value, String> {
     let (p, generation) = {
@@ -722,16 +745,9 @@ pub(super) async fn approve(app: &Arc<App>, epoch: u64, id: u64) -> Result<Value
         return Err(reject(app, id, e));
     }
     app.agent.set_status(format!("Loading {}", p.title));
-    let slot = app.agent.decoding.clone().lock_owned().await;
-    let (worker, track_id) = (app.clone(), p.track_id.clone());
-    let ready = tokio::task::spawn_blocking(move || {
-        let _slot = slot;
-        worker.prepare_blocking(&track_id)
-    })
-    .await
-    .context("decoder crashed")
-    .and_then(|r| r)
-    .map_err(|e| reject(app, id, format!("could not load the song: {e:#}")))?;
+    let ready = decode(app, &p.track_id)
+        .await
+        .map_err(|e| reject(app, id, format!("could not load the song: {e:#}")))?;
 
     let mut engine = app.engine.lock();
     let mut i = app.agent.inner.lock();

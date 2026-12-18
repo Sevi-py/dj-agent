@@ -35,7 +35,8 @@ For frontend work, keep the server running and use `bun run dev` in `apps/web` (
 ### Continuous AI DJ
 
 Set `OPENROUTER_API_KEY` in the server environment and install FFmpeg with libmp3lame.
-Load and play one song. The **Chat** tab opens by default. **Continuous** starts on,
+In **Chat**, ask for a set such as “Make a nice house set.” The DJ picks and plays
+the opener. You can also start a track manually. **Continuous** starts on,
 chooses songs and plans up to two transitions ahead. Send a message at any time to
 steer the set. Moving a control interrupts planning. Disable Continuous for manual mixing.
 

@@ -266,7 +266,7 @@ async fn never_calls_the_model_without_a_key_or_a_playing_song() {
     b.render(0.1);
     b.answers(|r, _| Ok(conductor(&r)));
     assert_eq!(b.settled().await, 0);
-    assert_eq!(b.state().status, "Waiting for a song to play");
+    assert_eq!(b.state().status, "Ready for a request");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -274,7 +274,7 @@ async fn chats_while_idle_and_streams_the_reply() {
     let b = Booth::new();
     b.answers(|r, _| {
         assert_eq!(r.context()["reply_to_user"], true);
-        Ok(say("Load a song and press play."))
+        Ok(say("Ask me to start a set or press play."))
     });
     let mut frames = b.app.tx.subscribe();
     b.start();
@@ -292,7 +292,7 @@ async fn chats_while_idle_and_streams_the_reply() {
         texts.push(v["agent"]["messages"][1]["text"].as_str().unwrap_or_default().to_string());
     }
     assert!(texts.iter().any(|t| !t.is_empty() && !t.ends_with("play.")), "no partial text in {texts:?}");
-    assert_eq!(texts.last().unwrap(), "Load a song and press play.");
+    assert_eq!(texts.last().unwrap(), "Ask me to start a set or press play.");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -707,4 +707,139 @@ async fn cannot_approve_a_guessed_id_in_the_planning_batch() {
     assert_eq!(b.state().queue.len(), 1);
     assert!(!b.performing());
     assert_eq!(b.on(DeckId::B), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_idle_request_can_start_music_and_plan_without_manual_input() {
+    let b = Booth::new();
+    let (one, two) = (b.id("One"), b.id("Two"));
+    b.answers(move |r, _| {
+        if r.is_child() {
+            assert_eq!(r.audio, [one.clone(), two.clone()]);
+            return Ok(submit(&r));
+        }
+        assert!(r.audio.is_empty());
+        let results = r.results();
+        if results.is_empty() {
+            assert!(r.tools.iter().any(|name| name == "start_set"));
+            return Ok(use_tool("start_set", json!({"track_id": one, "volume": 0.72})));
+        }
+        let result = results.last().unwrap();
+        assert!(result["error"].is_null(), "{result}");
+        let deck = &result["now"]["decks"]["a"];
+        assert_eq!(deck["playing"], true);
+        assert_eq!(deck["volume"], 0.72);
+        Ok(match results.len() {
+            1 => use_tool("plan_transition", json!({"track_id": two})),
+            2 => use_tool("approve_transition", json!({"id": result["result"]["id"]})),
+            _ => use_tool("sleep", json!({"seconds": 300})),
+        })
+    });
+    b.start();
+    b.app.agent.message("make a nice house set").unwrap();
+    b.until("first handoff armed", Booth::performing).await;
+    assert_eq!(b.on(DeckId::A), Some(b.id("One")));
+    assert_eq!(b.on(DeckId::B), Some(b.id("Two")));
+    b.render(0.1);
+    let state = b.app.engine.lock().peek();
+    assert!(state.decks[0].playing && !state.decks[1].playing);
+    assert_eq!(state.master_volume, 0.9);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cue_and_adjust_an_idle_channel_without_starting_playback() {
+    let b = Booth::new();
+    let one = b.id("One");
+    b.answers(move |r, n| {
+        if let Some(result) = r.results().last() {
+            assert!(result["error"].is_null(), "{result}");
+        }
+        Ok(match n {
+            1 => use_tool("load_song", json!({"track_id": one, "deck": "b"})),
+            2 => use_tool("set_channel_volume", json!({"deck": "b", "volume": 0.6})),
+            _ => say("Cued on B.")
+        })
+    });
+    b.start();
+    b.app.agent.message("Cue One on B at 60%, don't play yet").unwrap();
+    b.until("cue confirmed", |b| b.state().messages.last().is_some_and(|m| m.text == "Cued on B.")).await;
+    let state = b.app.engine.lock().peek();
+    assert!(state.decks.iter().all(|d| !d.playing));
+    assert_eq!(state.decks[1].volume, 0.6);
+    assert_eq!(b.on(DeckId::B), Some(b.id("One")));
+    assert_eq!(b.on(DeckId::A), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn manual_input_cancels_pending_startup() {
+    let b = Booth::new();
+    let one = b.id("One");
+    let hold = b.app.agent.decoding.clone().lock_owned().await;
+    b.answers(move |_, n| Ok(if n == 1 {
+        use_tool("start_set", json!({"track_id": one}))
+    } else {
+        say("Standing by.")
+    }));
+    b.start();
+    b.app.agent.message("Play One").unwrap();
+    b.until("opener requested", |b| !b.requests.lock().is_empty()).await;
+    b.app.execute(Command::SetParam { param: Param::Volume { deck: DeckId::A }, value: 0.4 });
+    drop(hold);
+    b.until("new turn", |b| b.requests.lock().len() >= 2).await;
+    assert!(!b.requests.lock()[1].tools.iter().any(|name| name == "start_set"));
+    let state = b.app.engine.lock().peek();
+    assert!(state.decks.iter().all(|d| !d.playing && d.track.is_none()));
+    assert_eq!(state.decks[0].volume, 0.4);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn setup_commands_cannot_bypass_the_transition_workflow() {
+    let b = Booth::new();
+    b.play_one().await;
+    let two = b.id("Two");
+    b.answers(move |r, n| {
+        assert!(!r.tools.iter().any(|name| matches!(name.as_str(), "start_set" | "load_song" | "set_channel_volume")));
+        if let Some(result) = r.results().last() {
+            assert!(result["error"].is_string(), "{result}");
+        }
+        Ok(match n {
+            1 => use_tool("start_set", json!({"track_id": two})),
+            2 => use_tool("load_song", json!({"track_id": two})),
+            3 => use_tool("set_channel_volume", json!({"deck": "a", "volume": 0.1})),
+            _ => say("Keeping this track playing."),
+        })
+    });
+    b.app.agent.message("Play Two next").unwrap();
+    let epoch = *b.app.agent.epoch.borrow();
+    turn::run(&b.app, epoch).await.unwrap();
+    assert_eq!(b.requests.lock().len(), 4);
+    let state = b.app.engine.lock().peek();
+    assert_eq!(b.on(DeckId::A), Some(b.id("One")));
+    assert_eq!(state.decks[0].volume, 1.0);
+    assert!(state.decks[0].playing && state.decks[1].track.is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn starting_a_cued_song_respects_its_level_and_a_later_manual_pause() {
+    let b = Booth::new();
+    b.load(DeckId::B, "One").await;
+    b.app.execute(Command::SetParam { param: Param::Volume { deck: DeckId::B }, value: 0.6 });
+    b.app.execute(Command::SetParam { param: Param::Crossfader, value: -1.0 });
+    let one = b.id("One");
+    b.answers(move |_, n| Ok(if n == 1 {
+        use_tool("start_set", json!({"track_id": one}))
+    } else {
+        say("Playing One.")
+    }));
+    b.app.agent.message("Play the song on B.").unwrap();
+    let epoch = *b.app.agent.epoch.borrow();
+    turn::run(&b.app, epoch).await.unwrap();
+    let state = b.app.engine.lock().peek();
+    assert!(state.decks[1].playing && state.decks[0].track.is_none());
+    assert_eq!(state.decks[1].volume, 0.6);
+    assert_eq!(state.crossfader, 0.0);
+    b.app.execute(Command::Pause { deck: DeckId::B });
+    b.render(0.2);
+    assert!(!b.app.agent.inner.lock().reply_due);
+    assert!(!b.app.engine.lock().peek().decks[1].playing);
 }

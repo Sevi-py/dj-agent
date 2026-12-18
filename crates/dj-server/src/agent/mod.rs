@@ -104,7 +104,7 @@ struct Inner {
     played: VecDeque<String>,
     user_load: Option<(DeckId, String)>,
     reply_due: bool,
-    /// The user touched the decks since the last turn.
+    /// The user touched the decks since the last turn or chat request.
     touched: bool,
     /// Why the next turn runs.
     reason: String,
@@ -204,7 +204,7 @@ impl Inner {
         }
         let mut playing = DeckId::ALL.into_iter().filter(|d| f.deck(*d).playing);
         match (playing.next(), playing.next()) {
-            (None, _) => Err("Waiting for a song to play"),
+            (None, _) => Err("Ready for a request"),
             (_, Some(_)) => Err("Waiting while you mix"),
             (Some(_), None) if f.decks.iter().any(|d| d.loading) => Err("Waiting for a song to load"),
             (Some(d), None) => Ok(d),
@@ -240,7 +240,7 @@ impl Agent {
         Self {
             inner: Mutex::new(Inner {
                 enabled: true,
-                status: "Waiting for a song to play".into(),
+                status: "Ready for a request".into(),
                 messages: VecDeque::new(),
                 next_message: 1,
                 streaming: None,
@@ -341,6 +341,7 @@ impl Agent {
         let mut i = self.inner.lock();
         i.push(Role::User, text.into());
         i.reply_due = true;
+        i.touched = false;
         i.reason = "The user wrote a message.".into();
         (i.failures, i.stalls) = (0, 0);
         i.not_before = Instant::now();

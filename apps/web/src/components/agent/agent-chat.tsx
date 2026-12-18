@@ -25,7 +25,7 @@ const ReplyMarkdown = lazy(() => import('./reply-markdown').then(({ ReplyMarkdow
 type Link = 'ready' | 'offline' | 'connecting' | 'unsupported' | 'unconfigured'
 
 const SUGGESTIONS = [
-  'Keep it warm and groovy for the next half hour',
+  'Start a warm, groovy house set',
   'Surprise me with a wild transition',
   'Build the energy slowly, then drop hard',
 ]
@@ -60,7 +60,6 @@ export function AgentChat() {
       <Queue stale={link !== 'ready'} />
       <Conversation link={link} />
       <Problem />
-      <SilenceHint link={link} />
       <Composer link={link} />
     </>
   )
@@ -286,7 +285,7 @@ function Welcome() {
     <div className="my-auto space-y-3 py-4">
       <div>
         <h2 className="text-sm font-semibold text-fg">What should we play?</h2>
-        <p className="text-muted">Describe a mood, name a song or invent a transition. You can change direction at any time, even mid-mix.</p>
+        <p className="text-muted">Ask for a set and I’ll pick and play the opener. You can change direction at any time, even mid-mix.</p>
       </div>
       <div className="flex flex-col items-start gap-1.5">
         {SUGGESTIONS.map((s) => (
@@ -373,13 +372,6 @@ function Problem() {
       <span className="min-w-0 [overflow-wrap:anywhere]">{error}</span>
     </div>
   )
-}
-
-/** The DJ only answers while something plays. */
-function SilenceHint({ link }: { link: Link }) {
-  const silent = useEngine((s) => !!s.state && !s.state.decks.some((d) => d.playing))
-  if (link !== 'ready' || !silent) return null
-  return <p className="shrink-0 border-t border-line px-3 py-2 text-xs text-muted">Play a song to get started. The AI DJ answers once music is playing.</p>
 }
 
 function Composer({ link }: { link: Link }) {

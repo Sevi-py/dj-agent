@@ -16,10 +16,17 @@ Only the designer gets audio. The server converts the entire outgoing and incomi
 | --- | --- | --- |
 | `search_library` | Optional `query`, `genre`, BPM and energy min/max, `camelot`, `offset`, `limit` | Ranked metadata page, six by default, ten at most |
 | `get_songs` | `track_ids` | Metadata for one to ten IDs |
+| `start_set` | `track_id`, optional `volume` | Load and play an opener when the user asks for a set |
+| `load_song` | `track_id`, optional `deck` and `volume` | Cue a song without starting playback |
+| `set_channel_volume` | `deck`, `volume` | Adjust a channel fader during setup |
 | `plan_transition` | `track_id`, optional `request` | Ask a fresh designer for a complete proposal for the next open slot |
 | `approve_transition` | `id` | Decode, revalidate and arm the first proposal |
 | `discard_transition` | `id` | Remove an unstarted transition and its dependents |
 | `sleep` | `seconds` | End the turn for 5–300 seconds, interruptible by chat or deck changes |
+
+The three setup tools are available to the resident DJ only during a user request while the decks are idle. Manual input cancels a pending start. The DJ can start playback once per message. A cued song starts from its current position and keeps its nonzero channel level. Otherwise the opening level defaults to 1. An explicit opening level can range from 0.1 to 1. Cueing and fader adjustments also accept 0. The master level stays unchanged.
+
+Once playback starts, every handoff goes through the proposal and approval workflow.
 
 Slot one starts from the playing song. Slot two starts from the incoming song and stays a proposal until the first handoff finishes. The resident DJ then gets a fresh snapshot to review the second proposal. The server checks identities, the playhead and the complete plan again under the engine lock after decoding. A stale plan never starts partway through.
 
