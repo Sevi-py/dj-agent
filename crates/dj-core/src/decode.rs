@@ -47,6 +47,14 @@ fn probe(path: &Path) -> Result<Box<dyn FormatReader>> {
         .with_context(|| format!("unsupported audio format: {}", path.display()))
 }
 
+/// Whether the file says what it's called, rather than leaving it to the file name.
+pub fn has_title(path: &Path) -> Result<bool> {
+    let mut format = probe(path)?;
+    Ok(format.metadata().skip_to_latest().is_some_and(|rev| {
+        rev.media.tags.iter().any(|tag| matches!(&tag.std, Some(StandardTag::TrackTitle(v)) if !v.trim().is_empty()))
+    }))
+}
+
 /// Read only the tags so existing analysis caches can be upgraded without re-decoding.
 pub fn genre(path: &Path) -> Result<Option<String>> {
     let mut format = probe(path)?;

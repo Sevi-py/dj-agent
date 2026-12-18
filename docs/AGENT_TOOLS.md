@@ -6,7 +6,7 @@ The [resident DJ](../prompts/main.md) and each fresh [transition designer](../pr
 
 Both roles see the decks and mixer, including the loaded songs, playheads in beats and seconds, remaining time at the current tempo, cue points, loop and sync settings, faders, trim, EQ, filter, echo, each stem level and stem availability. The state includes up to eight ramps and four scheduled action summaries, plus totals. A song includes its ID, title, artist, genre when tagged, duration, BPM, first downbeat, key, Camelot code, energy and stem status.
 
-The resident DJ receives up to 12 recent chat messages, eight recent transition ideas and six candidate songs. It gets an updated booth snapshot after each batch of tool calls. The resident DJ has no audio input.
+The resident DJ receives up to 12 recent chat messages, eight recent transition ideas, up to eight open [guest requests](CALLS.md) and six candidate songs. It gets an updated booth snapshot after each batch of tool calls. The resident DJ has no audio input.
 
 Only the designer gets audio. The server converts the entire outgoing and incoming recordings and any other currently playing song into separate 24 kHz mono MP3 inputs. Each distinct recording is sent once per designer request. A follow-up preview or correction can send the recordings again. The designer gets no library search, unrelated tracks or chat history. There are no waveform arrays or lists of every beat.
 

@@ -1,3 +1,4 @@
+import { CallDialog } from './call-dialog'
 import { ListenButton } from './listen-button'
 import { AlertTriangle, AudioLines, Check, CircleHelp, Loader2, Magnet, PanelRight } from 'lucide-react'
 import { useEffect, useState } from 'react'
@@ -38,6 +39,7 @@ export function TopBar() {
         <div className="mx-1 h-6 w-px bg-line-2" />
         <MasterSection />
         <div className="ml-auto flex items-center gap-2">
+          <CallDialog />
           <QuantizeToggle />
           <JobsIndicator />
           <Tooltip content="Keyboard shortcuts (?)">

@@ -1,5 +1,6 @@
 import { AlertTriangle, ArrowDown, ArrowUp, ChevronDown, Infinity as InfinityIcon, ListTree, Loader2, RotateCcw, WifiOff, X } from 'lucide-react'
 import { lazy, memo, Suspense, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
+import { GuestRequests } from './guest-requests'
 import { Button } from '@/components/ui/button'
 import { Tooltip } from '@/components/ui/tooltip'
 import {
@@ -71,6 +72,7 @@ export function AgentChat() {
         <div inert={inspecting} className="flex min-h-0 flex-1 flex-col">
           <LinkNotice link={link} />
           <Queue stale={link !== 'ready'} />
+          <GuestRequests />
           <Conversation link={link} />
         </div>
         {inspecting && (

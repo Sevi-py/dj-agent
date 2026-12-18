@@ -19,6 +19,9 @@ const ANALYSIS_VERSION: u32 = 5;
 struct CachedAnalysis {
     version: u32,
     file_size: u64,
+    /// The title comes from a tag, not from the file name. Missing in older caches.
+    #[serde(default)]
+    tagged: Option<bool>,
     track: Track,
 }
 
@@ -70,12 +73,32 @@ pub fn track_id(path: &Path, size: u64) -> String {
     format!("{}-{:08x}", slugify(&stem), fnv1a(&key) as u32)
 }
 
-/// "Artist - Title" from a file name when tags are missing.
-pub fn split_name(stem: &str) -> (Option<String>, String) {
+/// Artist and title from a file name when tags are missing: "Artist - Title", or the other way round.
+fn split_name(stem: &str, title_first: bool) -> (Option<String>, String) {
     match stem.split_once(" - ") {
-        Some((a, t)) => (Some(a.trim().to_string()), t.trim().to_string()),
+        Some((a, b)) => {
+            let (artist, title) = if title_first { (b, a) } else { (a, b) };
+            (Some(artist.trim().to_string()), title.trim().to_string())
+        }
         None => (None, stem.trim().to_string()),
     }
+}
+
+fn stem(path: &Path) -> String {
+    path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default()
+}
+
+/// Whether the tagged songs (file stem, title) show that this library names files "Title - Artist".
+fn names_title_first<'a>(tagged: impl Iterator<Item = (String, &'a str)>) -> bool {
+    let plain = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+    let votes: i32 = tagged
+        .filter_map(|(stem, title)| {
+            let (first, second) = stem.split_once(" - ")?;
+            let title = plain(title);
+            Some((plain(first) == title) as i32 - (plain(second) == title) as i32)
+        })
+        .sum();
+    votes > 0
 }
 
 impl Library {
@@ -104,6 +127,7 @@ impl Library {
         let mut found = HashMap::new();
         let mut paths = HashMap::new();
         let mut pending = Vec::new();
+        let mut untagged = Vec::new();
         let mut entries: Vec<_> = std::fs::read_dir(&self.dir)?.flatten().map(|e| e.path()).collect();
         entries.sort();
         for path in entries {
@@ -116,19 +140,28 @@ impl Library {
                 .ok()
                 .and_then(|b| serde_json::from_slice::<CachedAnalysis>(&b).ok())
                 .filter(|c| matches!(c.version, 4 | ANALYSIS_VERSION) && c.file_size == size && self.waveform_path(&id).exists());
+            let has_title = || dj_core::decode::has_title(&path).unwrap_or(false);
             let mut track = match cached {
                 Some(mut c) => {
+                    let outdated = c.version == 4 || c.tagged.is_none();
                     if c.version == 4 {
                         c.track.genre = dj_core::decode::genre(&path).ok().flatten();
                         c.version = ANALYSIS_VERSION;
+                    }
+                    if !*c.tagged.get_or_insert_with(has_title) {
+                        untagged.push(id.clone());
+                    }
+                    if outdated {
                         let _ = write_json(&self.analysis_path(&id), &c);
                     }
                     c.track
                 }
                 None => {
                     pending.push(id.clone());
-                    let stem = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-                    let (artist, title) = split_name(&stem);
+                    if !has_title() {
+                        untagged.push(id.clone());
+                    }
+                    let (artist, title) = split_name(&stem(&path), false);
                     Track {
                         id: id.clone(),
                         title,
@@ -161,6 +194,13 @@ impl Library {
             };
             paths.insert(id.clone(), path);
             found.insert(id, track);
+        }
+        // Files without tags are most likely named like the rest of the library.
+        let tagged = found.values().filter(|t| t.analyzed && !untagged.contains(&t.id));
+        if names_title_first(tagged.map(|t| (stem(Path::new(&t.file_name)), t.title.as_str()))) {
+            for t in found.values_mut().filter(|t| untagged.contains(&t.id)) {
+                (t.artist, t.title) = split_name(&stem(Path::new(&t.file_name)), true);
+            }
         }
         *self.tracks.write() = found;
         *self.paths.write() = paths;
@@ -203,7 +243,8 @@ impl Library {
         let analysis = dj_core::analysis::analyze(&audio.mono(), audio.sample_rate);
 
         let mut track = self.get(id).context("unknown track")?;
-        if let Some(t) = audio.title.as_ref().filter(|t| !t.trim().is_empty()) {
+        let tagged = audio.title.as_ref().filter(|t| !t.trim().is_empty());
+        if let Some(t) = tagged {
             track.title = t.trim().to_string();
         }
         if let Some(a) = audio.artist.as_ref().filter(|a| !a.trim().is_empty()) {
@@ -225,7 +266,7 @@ impl Library {
         stored.stems = StemStatus::None;
         write_json(
             &self.analysis_path(id),
-            &CachedAnalysis { version: ANALYSIS_VERSION, file_size: size, track: stored },
+            &CachedAnalysis { version: ANALYSIS_VERSION, file_size: size, tagged: Some(tagged.is_some()), track: stored },
         )?;
         let status = self.get(id).map(|t| t.stems).unwrap_or_default();
         track.stems = status;
@@ -270,4 +311,25 @@ fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     std::fs::write(&tmp, serde_json::to_vec(value)?)?;
     std::fs::rename(&tmp, path)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn learns_the_naming_order_from_tagged_songs() {
+        let first = |songs: &[(&str, &str)]| names_title_first(songs.iter().map(|(s, t)| (s.to_string(), *t)));
+        assert!(first(&[
+            ("Levels - Avicii", "Levels"),
+            ("Yeah! - USHER", "Yeah!"),
+            ("Clean Bandit - Rather Be", "Rather Be"),
+            ("No separator", "No separator"),
+        ]));
+        assert!(!first(&[("Avicii - Levels", "Levels")]));
+        assert!(!first(&[]), "\"Artist - Title\" unless there is evidence");
+        assert_eq!(split_name("Traum - CRO", true), (Some("CRO".into()), "Traum".into()));
+        assert_eq!(split_name("CRO - Traum", false), (Some("CRO".into()), "Traum".into()));
+        assert_eq!(split_name("Traum", true), (None, "Traum".into()));
+    }
 }

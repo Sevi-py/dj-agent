@@ -43,6 +43,18 @@ const MAX_ERROR_BODY_BYTES: usize = 16 << 10;
 const MAX_ERROR_CHARS: usize = 300;
 const MAX_TOOL_CALLS: u64 = 64;
 
+/// The model finished cleanly without saying or doing anything.
+#[derive(Debug)]
+pub struct Empty;
+
+impl std::fmt::Display for Empty {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("the AI returned an empty response")
+    }
+}
+
+impl std::error::Error for Empty {}
+
 static LIMITER: Limiter = Limiter::new();
 
 /// Whether an API key is set. Other settings are checked by [`complete`], which
@@ -457,7 +469,7 @@ impl Message {
             }));
         }
         if calls.is_empty() {
-            ensure!(!self.content.trim().is_empty(), "the AI returned an empty response");
+            ensure!(!self.content.trim().is_empty(), Empty);
         }
         let content = if self.content.is_empty() { Value::Null } else { Value::String(self.content) };
         let mut reply = json!({ "role": "assistant", "content": content });

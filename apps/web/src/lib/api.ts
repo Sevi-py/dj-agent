@@ -87,6 +87,10 @@ export const api = {
     if (MOCK_MODE) return Promise.resolve(mockEngine().apply(cmd))
     return request('/api/command', json(cmd))
   },
+  dismissRequest(id: number): Promise<AgentState> {
+    if (MOCK_MODE) return delay(id).then((n) => mockEngine().agent.dismiss(n))
+    return request(`/api/requests/${id}`, { method: 'DELETE' })
+  },
   agent(body: AgentRequest): Promise<AgentState> {
     if (MOCK_MODE) return delay(body).then((b) => mockEngine().agent.request(b))
     return request('/api/agent', { ...json(body), signal: AbortSignal.timeout(15_000) })

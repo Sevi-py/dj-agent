@@ -8,7 +8,14 @@ const IDEAS = [
 ]
 
 export class MockAgent {
-  private state: AgentState = { enabled: true, configured: true, status: 'idle', messages: [], queue: [], error: null }
+  private state: AgentState = {
+    enabled: true, configured: true, status: 'idle', messages: [], queue: [], error: null,
+    call_url: 'https://example.com/call-the-dj',
+    requests: [
+      { id: 1, track_id: 'mock-1', title: 'Glass Cathedral', artist: 'Nova Hart', from: 'Lena', note: 'For Tom’s birthday', planned: true },
+      { id: 2, track_id: 'mock-2', title: 'Midnight Circuit', artist: null, from: null, note: null, planned: false },
+    ],
+  }
   private nextId = 1
   private work: AgentActivityEntry[] = []
   private nextWork = 1
@@ -23,6 +30,11 @@ export class MockAgent {
 
   snapshot(): AgentState {
     return structuredClone(this.state)
+  }
+
+  dismiss(id: number): AgentState {
+    this.update({ requests: this.state.requests?.filter((r) => r.id !== id) })
+    return this.snapshot()
   }
 
   request(body: AgentRequest): AgentState {

@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#06070a">
+<meta name="robots" content="noindex">
+<title>Call the DJ</title>
+<style>
+  :root { color-scheme: dark; --a: #22d3ee; --b: #ff4f9a; --muted: #8b94a7; --level: 0; }
+  * { box-sizing: border-box; margin: 0; }
+  body {
+    min-height: 100dvh; display: flex; flex-direction: column; align-items: center; justify-content: space-between;
+    gap: 24px; padding: max(48px, env(safe-area-inset-top)) 24px max(40px, env(safe-area-inset-bottom));
+    background: #06070a; color: #e9edf5; text-align: center;
+    font: 17px/1.45 ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  }
+  h1 { font-size: 40px; line-height: 1.1; letter-spacing: -.03em; }
+  #status { margin-top: 10px; color: var(--muted); min-height: 1.45em; }
+  #status.error { color: #ff8aa0; }
+  /* The record: spins while the line is open, its rim swells with the DJ's voice. */
+  .record {
+    width: min(66vw, 300px); aspect-ratio: 1; border-radius: 50%; position: relative;
+    background: repeating-radial-gradient(circle, #14171e 0 2px, #0c0e13 2px 5px);
+    box-shadow: 0 0 0 calc(2px + var(--level) * 16px) color-mix(in oklab, var(--a) 55%, transparent);
+    transition: box-shadow .08s linear;
+  }
+  .record::before {
+    content: ''; position: absolute; inset: 0; border-radius: 50%;
+    background: conic-gradient(transparent 0 8%, #ffffff14 12%, transparent 16% 58%, #ffffff14 62%, transparent 66%);
+  }
+  .record::after {
+    content: ''; position: absolute; inset: 33%; border-radius: 50%;
+    background: radial-gradient(circle, #06070a 0 9%, transparent 10%), linear-gradient(90deg, var(--a) 50%, var(--b) 50%);
+  }
+  .live .record { animation: spin 1.8s linear infinite; }
+  @keyframes spin { to { rotate: 360deg; } }
+  @media (prefers-reduced-motion: reduce) { .live .record { animation: none; } }
+  #captions { min-height: 4.4em; max-width: 34ch; font-size: 19px; text-wrap: balance; }
+  button {
+    width: 100%; max-width: 360px; min-height: 60px; border: 0; border-radius: 16px; cursor: pointer;
+    font: 700 19px/1 inherit; font-family: inherit; color: #06070a; background: #34d399;
+  }
+  button:disabled { opacity: .55; }
+  .live button { background: #f43f5e; color: #fff; }
+  button:focus-visible { outline: 3px solid #fff; outline-offset: 3px; }
+  small { display: block; margin-top: 14px; font-size: 13px; color: var(--muted); }
+</style>
+</head>
+<body>
+  <header>
+    <h1>Call the DJ</h1>
+    <p id="status" role="status">Ask for a song. Out loud, in English.</p>
+  </header>
+  <div class="record" aria-hidden="true"></div>
+  <p id="captions" aria-live="polite"></p>
+  <div style="width:100%">
+    <button id="call">Call now</button>
+    <small>You’ll be talking to an AI. Your voice is sent to LiveKit and Mazed to run the call.</small>
+  </div>
+<script>
+const $ = (id) => document.getElementById(id)
+const button = $('call')
+let room = null
+let sdk = null
+
+/** Loads in the background. A tap waits for it, and tries again if it failed. */
+function loadSdk() {
+  sdk ??= new Promise((resolve, reject) => {
+    const s = document.createElement('script')
+    s.src = 'https://cdn.jsdelivr.net/npm/livekit-client@2.26.3/dist/livekit-client.umd.js'
+    s.integrity = 'sha384-g+JnYDMRw2v8aUuqGfwPsYxX6Zm+G0OyBebeLZJV60vNdvpbiNvrywpMOVpM5j0b'
+    s.crossOrigin = 'anonymous'
+    s.onload = () => resolve(window.LivekitClient)
+    s.onerror = () => {
+      sdk = null
+      reject(new Error('The connection is too weak. Try again.'))
+    }
+    document.head.append(s)
+  })
+  return sdk
+}
+loadSdk().catch(() => {})
+let timer = 0
+let frame = 0
+
+function status(text, error = false) {
+  $('status').textContent = text
+  $('status').classList.toggle('error', error)
+}
+
+function ended(text, error) {
+  clearTimeout(timer)
+  cancelAnimationFrame(frame)
+  room = null
+  document.body.classList.remove('live')
+  document.body.style.setProperty('--level', 0)
+  document.querySelectorAll('audio').forEach((a) => a.remove())
+  button.disabled = false
+  button.textContent = 'Call again'
+  $('captions').textContent = ''
+  status(text, error)
+}
+
+async function call() {
+  button.disabled = true
+  $('captions').textContent = ''
+  status('Calling…')
+  let lk
+  try {
+    lk = await loadSdk()
+  } catch (e) {
+    return ended(e.message, true)
+  }
+  const { Room, RoomEvent, Track } = lk
+  const r = new Room({ audioCaptureDefaults: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } })
+  room = r
+  let answered = false
+  // Percept-1 hums along on a track of its own while the guest talks. At a party that's just odd.
+  const humming = (p) => p.identity.startsWith('percept-')
+  r.on(RoomEvent.TrackSubscribed, (track, _pub, from) => {
+    if (track.kind === Track.Kind.Audio && !humming(from)) document.body.append(track.attach())
+  })
+  r.on(RoomEvent.ActiveSpeakersChanged, (speakers) => {
+    if (!answered && speakers.some((p) => p !== r.localParticipant && !humming(p))) {
+      answered = true
+      clearTimeout(timer)
+      status('You’re on with the DJ')
+    }
+  })
+  r.on(RoomEvent.Disconnected, () => {
+    if (room === r) ended(answered ? 'Thanks for calling. Enjoy the party!' : 'The DJ couldn’t pick up. Try again.', !answered)
+  })
+  // The DJ's words, for when the room is louder than the phone.
+  r.registerTextStreamHandler('lk.transcription', async (reader, from) => {
+    if (from.identity === r.localParticipant.identity) return
+    let text = ''
+    for await (const part of reader) {
+      text += part
+      if (room === r) $('captions').textContent = text
+    }
+  })
+  try {
+    // Ask for the microphone first: without it, a call would only waste a slot.
+    const mic = await navigator.mediaDevices.getUserMedia({ audio: true })
+    mic.getTracks().forEach((t) => t.stop())
+    await r.startAudio().catch(() => {})
+    const res = await fetch('call', { method: 'POST', headers: { 'ngrok-skip-browser-warning': '1' } })
+    const body = await res.json().catch(() => ({}))
+    // A restarted line gets a new address, and the tunnel answers for the old one.
+    if (res.status === 404) throw new Error('This link has expired. Scan the QR code again.')
+    if (!res.ok) throw new Error(body.error || 'The line is down. Try again in a moment.')
+    await r.connect(body.url, body.token)
+    await r.localParticipant.setMicrophoneEnabled(true)
+  } catch (e) {
+    room = null
+    await r.disconnect()
+    const denied = e.name === 'NotAllowedError' || e.name === 'NotFoundError' || !navigator.mediaDevices
+    return ended(denied ? 'Allow the microphone for this page, then call again.' : e.message || 'The call didn’t go through.', true)
+  }
+  document.body.classList.add('live')
+  button.disabled = false
+  button.textContent = 'Hang up'
+  if (!answered) status('Ringing…')
+  timer = setTimeout(() => { if (!answered) r.disconnect() }, 40000)
+  const meter = () => {
+    const level = Math.max(0, ...[...r.remoteParticipants.values()].map((p) => p.audioLevel))
+    document.body.style.setProperty('--level', Math.min(1, level * 1.6).toFixed(2))
+    frame = requestAnimationFrame(meter)
+  }
+  meter()
+}
+
+button.addEventListener('click', () => (room ? room.disconnect() : call()))
+</script>
+</body>
+</html>

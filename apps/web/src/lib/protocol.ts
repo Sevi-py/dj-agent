@@ -222,6 +222,18 @@ export interface AgentTransition {
   start_beat: number
 }
 
+/** A song a guest asked for on the phone line. */
+export interface SongRequest {
+  id: number
+  track_id: string
+  title: string
+  artist: string | null
+  from: string | null
+  note: string | null
+  /** A transition into it is proposed or armed. */
+  planned: boolean
+}
+
 /** A full, bounded snapshot. Sent on connect and on every change, including partial replies. */
 export interface AgentState {
   /** Continuous mode: the agent keeps mixing without being asked. */
@@ -230,6 +242,10 @@ export interface AgentState {
   status: string
   messages: AgentMessage[]
   queue: AgentTransition[]
+  /** Guest requests that haven't played yet, oldest first. Missing on older engines. */
+  requests?: SongRequest[]
+  /** Where guests can call in, while the phone line is up. */
+  call_url?: string | null
   error: string | null
   /** Grows whenever the work log changes. Absent on engines that don't keep one. */
   activity_version?: number

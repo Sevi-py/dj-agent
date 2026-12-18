@@ -138,6 +138,11 @@ export async function setContinuous(enabled: boolean): Promise<void> {
   }
 }
 
+export async function dismissRequest(id: number): Promise<void> {
+  // The engine pushes the new list. On failure the request simply stays visible.
+  await api.dismissRequest(id).catch(() => {})
+}
+
 export type AgentActivity = 'idle' | 'thinking' | 'preparing' | 'mixing' | 'sleeping'
 
 /**

@@ -13,9 +13,12 @@ session. The library, stems and jobs are shared.
 | Method | Path | Body / Result |
 | --- | --- | --- |
 | GET | `/api/health` | `{ ok: true }` |
-| GET | `/api/agent` | Chat, queue, status, enabled, configured and error |
+| GET | `/api/agent` | Chat, queue, guest requests, call URL, status, enabled, configured and error |
 | GET | `/api/agent/activity` | Recent public summaries and tool calls in chronological order. Child calls link to their specialist with `parent_id`. Agent snapshots expose `activity_version` and `activity_count` |
 | POST | `/api/agent` | `{"message":"…"}` or `{"enabled":true}` → updated agent snapshot |
+| POST | `/api/requests` | `{"track_id":"…","from"?:"…","note"?:"…"}` → `SongRequest` on the guest list |
+| DELETE | `/api/requests/{id}` | Remove a guest request → updated agent snapshot |
+| POST | `/api/line` | `{"url":"…"}` from the [phone line](CALLS.md), every few seconds while it is up |
 | GET | `/api/state` | `EngineState` |
 | POST | `/api/command` | `Command` → `CommandResult` |
 | POST | `/api/commands` | `Command[]` → `CommandResult[]` (applied in order) |

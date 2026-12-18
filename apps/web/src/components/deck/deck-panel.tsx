@@ -1,6 +1,7 @@
 import { Download, Eject } from 'lucide-react'
 import { useState, type DragEvent } from 'react'
 import { Button } from '@/components/ui/button'
+import { Tooltip } from '@/components/ui/tooltip'
 import { OverviewWaveform } from '@/components/waveform/overview-waveform'
 import { useElementSize } from '@/hooks/use-element-size'
 import { sendCommand } from '@/lib/commands'
@@ -23,6 +24,7 @@ const STEM_FADERS_FROM = 416
 export function DeckPanel({ deck }: { deck: DeckId }) {
   const [dragOver, setDragOver] = useState(false)
   const loaded = useDeck(deck, (d) => !!d.track, false)
+  const playing = useDeck(deck, (d) => d.playing, false)
   const mirrored = deck === 'b'
   const [rowRef, { width }] = useElementSize<HTMLDivElement>()
   const stemFaders = width >= STEM_FADERS_FROM
@@ -56,16 +58,22 @@ export function DeckPanel({ deck }: { deck: DeckId }) {
       <DeckHeader deck={deck} />
       <div className="flex items-center gap-1.5">
         <OverviewWaveform deck={deck} className="h-10 flex-1" />
-        <Button
-          variant="ghost"
-          size="icon-xs"
-          disabled={!loaded}
-          title="Eject"
-          aria-label="Eject"
-          onClick={() => void sendCommand({ type: 'eject', deck })}
-        >
-          <Eject className="size-3.5" />
-        </Button>
+        {loaded && (
+          <Tooltip content={playing ? 'Pause the song to remove it' : 'Remove the song from this deck'}>
+            <Button
+              variant="outline"
+              size="xs"
+              // Stays hoverable while playing, so the tooltip can say why.
+              aria-disabled={playing}
+              className="aria-disabled:cursor-not-allowed aria-disabled:opacity-40"
+              onClick={() => {
+                if (!playing) void sendCommand({ type: 'eject', deck })
+              }}
+            >
+              <Eject className="size-3.5" /> Eject
+            </Button>
+          </Tooltip>
+        )}
       </div>
 
       <div ref={rowRef} className={cn('flex min-h-0 flex-wrap items-stretch gap-x-3 gap-y-2', mirrored && 'flex-row-reverse')}>

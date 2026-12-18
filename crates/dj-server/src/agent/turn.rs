@@ -319,7 +319,13 @@ async fn complete(
     super::provider::complete(app, messages, tools, audio, on_delta).await
 }
 
-async fn ask_main(app: &Arc<App>, messages: &[Value], tools: &[Value]) -> Result<Value> {
+/// Both slots are filled and nobody is waiting for an answer, so the model may finish without a word.
+fn may_stay_silent(app: &App, messages: &[Value], replying: bool) -> bool {
+    let i = app.agent.inner.lock();
+    i.queue.len() >= 2 && i.armed() && (!replying || messages.iter().any(|m| m["role"] == "tool"))
+}
+
+async fn ask_main(app: &Arc<App>, messages: &[Value], tools: &[Value], replying: bool) -> Result<Value> {
     let mut attempt = 1;
     loop {
         app.agent.open_reply();
@@ -335,6 +341,9 @@ async fn ask_main(app: &Arc<App>, messages: &[Value], tools: &[Value]) -> Result
             }
             Err(e) => {
                 app.agent.close_reply(None);
+                if e.is::<super::provider::Empty>() && may_stay_silent(app, messages, replying) {
+                    return Ok(json!({ "role": "assistant", "content": "" }));
+                }
                 if attempt == MAIN_ATTEMPTS {
                     return Err(e);
                 }
@@ -370,6 +379,7 @@ fn opening(app: &App, shown: &mut Vec<u64>) -> Option<Vec<Value>> {
         let role = if m.role == Role::User { "user" } else { "assistant" };
         json!({ "role": role, "content": clip(&m.text, MAX_CHAT_CHARS) })
     }));
+    let guest_requests = i.show_requests(app);
     let update = json!({
         "type": "booth_update",
         "new_plan_lead_seconds": i.pace.lead(Mode::Transition),
@@ -380,6 +390,7 @@ fn opening(app: &App, shown: &mut Vec<u64>) -> Option<Vec<Value>> {
         "now": now,
         "recent": i.recent,
         "failed_plans": i.failed.iter().filter(|f| f.fresh()).collect::<Vec<_>>(),
+        "guest_requests": guest_requests,
         "shortlist": shortlist,
     });
     messages.push(json!({ "role": "user", "content": update.to_string() }));
@@ -404,14 +415,14 @@ pub async fn run(app: &Arc<App>, epoch: u64) -> Result<End> {
 }
 
 async fn converse(app: &Arc<App>, epoch: u64) -> Result<End> {
-    let (may_start, user_controls) = {
+    let (replying, may_start, user_controls) = {
         let mut i = app.agent.inner.lock();
         i.activity.message_id = if i.reply_due {
             i.messages.iter().rev().find(|m| m.role == Role::User).map(|m| m.id)
         } else {
             None
         };
-        (i.may_start(), i.reply_due && !i.touched)
+        (i.reply_due, i.may_start(), i.reply_due && !i.touched)
     };
     let mut shown = Vec::new();
     let Some(mut messages) = opening(app, &mut shown) else {
@@ -425,7 +436,7 @@ async fn converse(app: &Arc<App>, epoch: u64) -> Result<End> {
         }
         app.agent.set_status("Thinking");
         let tools = main_tools(opener::available(app, epoch), user_controls);
-        let mut reply = ask_main(app, &messages, &tools).await?;
+        let mut reply = ask_main(app, &messages, &tools, replying).await?;
         let calls = calls(app, None, &mut reply);
         messages.push(reply);
         if calls.is_empty() {

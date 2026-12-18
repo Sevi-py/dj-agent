@@ -56,6 +56,11 @@ pair and any other playing track. AI planning currently supports songs up to ten
 Both roles use GPT-6.3 Astra at medium effort. Review [tools and limits](docs/AGENT_TOOLS.md)
 before enabling paid requests. Without a key, local mixing remains available.
 
+### Call the DJ
+
+Guests can scan a QR code and ask for a song by voice from their phone. Start the phone line with
+`uv run calls/line.py` and click **Requests**. See [docs/CALLS.md](docs/CALLS.md) for the keys it needs.
+
 ### Local Auto DJ
 
 Load a song on each deck, raise both channel faders and play one song. Open **Mix & activity**
@@ -125,4 +130,4 @@ many milliseconds each section is off the beatgrid.
 
 ## Docs
 
-[Server deployment](docs/DEPLOY.md) · [API](docs/API.md) · [Auto DJ and agent controls](docs/AGENT.md) · [Stems](docs/STEMS.md)
+[Server deployment](docs/DEPLOY.md) · [API](docs/API.md) · [Auto DJ and agent controls](docs/AGENT.md) · [Call the DJ](docs/CALLS.md) · [Stems](docs/STEMS.md)

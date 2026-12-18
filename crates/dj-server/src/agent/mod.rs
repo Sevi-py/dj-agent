@@ -8,6 +8,7 @@ mod booth;
 // Tests script the model instead.
 #[cfg_attr(test, allow(dead_code, unused_imports))]
 pub mod provider;
+mod requests;
 mod songs;
 #[cfg(test)]
 mod tests;
@@ -26,6 +27,7 @@ use tokio::sync::{broadcast, watch};
 
 use crate::app::App;
 use booth::Facts;
+pub use requests::{NewRequest, SongRequest};
 
 const MAX_MESSAGES: usize = 40;
 const MAX_MESSAGE_CHARS: usize = 4000;
@@ -76,6 +78,10 @@ pub struct AgentState {
     pub status: String,
     pub messages: Vec<Message>,
     pub queue: Vec<QueueItem>,
+    /// Songs guests asked for that haven't played yet, oldest first.
+    pub requests: Vec<SongRequest>,
+    /// Where guests can call in, while the phone line is up.
+    pub call_url: Option<String>,
     pub error: Option<String>,
 }
 
@@ -153,6 +159,7 @@ struct Inner {
     queue: Vec<Planned>,
     next_transition: u64,
     recent: VecDeque<Idea>,
+    requests: requests::Requests,
     played: VecDeque<String>,
     user_load: Option<(DeckId, String)>,
     reply_due: bool,
@@ -295,9 +302,11 @@ impl Inner {
     }
 
     fn needs_turn(&self) -> bool {
+        // With both slots full, a new request may still be worth more than the second proposal.
+        let asked = self.requests.unseen(|id| self.queue.iter().any(|p| p.track_id == id));
         self.may_start()
             || self.owes_approval()
-            || self.enabled && (self.touched || self.queue.len() < 2 || !self.armed())
+            || self.enabled && (self.touched || asked || self.queue.len() < 2 || !self.armed())
     }
 
     /// Remember a failed assignment until it is old news or the user speaks up.
@@ -348,6 +357,7 @@ impl Agent {
                 queue: Vec::new(),
                 next_transition: 1,
                 recent: VecDeque::new(),
+                requests: Default::default(),
                 played: VecDeque::new(),
                 user_load: None,
                 reply_due: false,
@@ -396,6 +406,8 @@ impl Agent {
                     armed: p.armed,
                 })
                 .collect(),
+            requests: i.requests_view(),
+            call_url: i.requests.call_url(),
             error: i.error.clone(),
         }
     }
@@ -586,6 +598,7 @@ impl Agent {
             }
         }
         let wake = i.not_before.max(i.quiet_until);
+        let mut changed = i.requests.expire_line();
         if let Some(id) = current.ok().and_then(|d| facts.deck(d).track.as_ref()) {
             if i.played.back() != Some(id) {
                 i.played.push_back(id.clone());
@@ -593,6 +606,7 @@ impl Agent {
                     i.played.pop_front();
                 }
             }
+            changed |= i.requests.fulfil(id);
         }
         let mut step = Step::Wait(POLL);
         let status = if !configured {
@@ -625,7 +639,7 @@ impl Agent {
             step = Step::Turn;
             "Thinking".to_string()
         };
-        if i.status != status || i.queue.len() != queued {
+        if changed || i.status != status || i.queue.len() != queued {
             i.status = status;
             self.publish(i);
         }
@@ -649,6 +663,7 @@ impl Agent {
                 i.ran_out = false;
                 i.follow_up = false;
                 i.touched = false;
+                i.requests.considered();
                 i.failures = 0;
                 i.error = None;
                 i.stalls = if moved { 0 } else { i.stalls + 1 };

@@ -8,7 +8,7 @@ use axum::extract::{DefaultBodyLimit, Multipart, Path, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Redirect, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Extension, Form, Json, Router};
 use dj_core::library::{ClientMessage, Job, ServerMessage, StemBackendInfo, Track};
 use dj_core::protocol::{Command, CommandResult, EngineState};
@@ -18,7 +18,7 @@ use tower_http::compression::CompressionLayer;
 use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 use tower_http::services::{ServeDir, ServeFile};
 
-use crate::agent::AgentState;
+use crate::agent::{AgentState, NewRequest, SongRequest};
 use crate::app::App;
 use crate::sessions::Sessions;
 
@@ -55,6 +55,9 @@ pub fn router(sessions: Arc<Sessions>, web_dist: Option<PathBuf>) -> Router {
         .route("/schema", get(schema))
         .route("/agent", get(agent_state).post(agent))
         .route("/agent/activity", get(agent_activity))
+        .route("/requests", post(request_song))
+        .route("/requests/{id}", delete(dismiss_request))
+        .route("/line", post(line))
         .route("/tracks", get(tracks))
         .route("/tracks/upload", post(upload).layer(DefaultBodyLimit::max(MAX_UPLOAD)))
         .route("/tracks/{id}/waveform", get(waveform))
@@ -186,6 +189,23 @@ async fn agent(Extension(app): Extension<Arc<App>>, body: axum::body::Bytes) -> 
         AgentRequest::Message { message } => app.agent.message(&message).map(Json).map_err(bad_request),
         AgentRequest::Enabled { enabled } => Ok(Json(app.agent.set_enabled(&app, enabled))),
     }
+}
+
+async fn request_song(Extension(app): Extension<Arc<App>>, Json(new): Json<NewRequest>) -> Result<Json<SongRequest>, ApiError> {
+    app.agent.request(&app, new).map(Json).map_err(bad_request)
+}
+
+async fn dismiss_request(Extension(app): Extension<Arc<App>>, Path(id): Path<u64>) -> Json<AgentState> {
+    Json(app.agent.dismiss_request(id))
+}
+
+#[derive(serde::Deserialize)]
+struct Line {
+    url: String,
+}
+
+async fn line(Extension(app): Extension<Arc<App>>, Json(line): Json<Line>) -> Result<StatusCode, ApiError> {
+    app.agent.line_open(&line.url).map(|()| StatusCode::NO_CONTENT).map_err(bad_request)
 }
 
 async fn schema() -> Json<serde_json::Value> {
