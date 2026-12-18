@@ -72,7 +72,7 @@ async function post(body: AgentRequest): Promise<void> {
   if (now.revision === revision || lastId(reply) > lastId(now.agent)) receiveAgent(reply)
 }
 
-function describeError(e: unknown): string {
+export function describeError(e: unknown): string {
   if (e instanceof DOMException && e.name === 'TimeoutError') return 'The AI DJ didn’t answer in time.'
   if (e instanceof TypeError) return 'Couldn’t reach the AI DJ.'
   return e instanceof Error && e.message ? e.message : 'Something went wrong.'

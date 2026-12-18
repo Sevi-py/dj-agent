@@ -354,6 +354,7 @@ struct ToolCall {
 /// The assistant message while it is being streamed.
 #[derive(Default)]
 struct Message {
+    public_summary: String,
     content: String,
     refusal: String,
     tool_calls: BTreeMap<u64, ToolCall>,
@@ -374,6 +375,15 @@ impl Message {
         }
 
         let delta = &choice["delta"];
+        // Only explicitly public summary fragments. Never collect reasoning text or encrypted details.
+        for part in delta["reasoning_details"].as_array().into_iter().flatten() {
+            if part["type"] == "reasoning.summary" {
+                if let Some(text) = part["summary"].as_str() {
+                    let room = 1200usize.saturating_sub(self.public_summary.chars().count());
+                    self.public_summary.extend(text.chars().take(room));
+                }
+            }
+        }
         if let Some(text) = delta["content"].as_str().filter(|t| !t.is_empty()) {
             self.grow(text)?;
             self.content.push_str(text);
@@ -448,10 +458,16 @@ impl Message {
         }
         if calls.is_empty() {
             ensure!(!self.content.trim().is_empty(), "the AI returned an empty response");
-            return Ok(json!({ "role": "assistant", "content": self.content }));
         }
         let content = if self.content.is_empty() { Value::Null } else { Value::String(self.content) };
-        Ok(json!({ "role": "assistant", "content": content, "tool_calls": calls }))
+        let mut reply = json!({ "role": "assistant", "content": content });
+        if !calls.is_empty() {
+            reply["tool_calls"] = Value::Array(calls);
+        }
+        if !self.public_summary.is_empty() {
+            reply["_public_summary"] = Value::String(self.public_summary);
+        }
+        Ok(reply)
     }
 }
 
@@ -464,6 +480,23 @@ mod tests {
     const KEY: &str = "sk-or-v1-supersecretvalue";
     const SSE_HEAD: &str = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n";
     const DONE: &str = "data: [DONE]\n\n";
+
+    #[test]
+    fn only_explicit_public_summaries_survive_the_stream() {
+        let mut message = Message::default();
+        for part in ["A sync", "opated kick"] {
+            message.apply(&json!({"choices":[{"delta":{
+                "content":"ok", "reasoning":"private", "reasoning_details":[
+                    {"type":"reasoning.text","text":"private"},
+                    {"type":"reasoning.encrypted","data":"private"},
+                    {"type":"reasoning.summary","summary":part}
+                ]
+            },"finish_reason":"stop"}]}), KEY, &mut |_| {}).unwrap();
+        }
+        let reply = message.finish().unwrap();
+        assert_eq!(reply["_public_summary"], "A syncopated kick");
+        assert!(!reply.to_string().contains("private"));
+    }
 
     fn lookup<'a>(vars: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
         move |name| vars.iter().find(|(k, _)| *k == name).map(|(_, v)| v.to_string())

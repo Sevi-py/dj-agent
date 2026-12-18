@@ -213,6 +213,10 @@ export interface AgentMessage {
 }
 
 export interface AgentTransition {
+  mode: 'transition' | 'mashup' | 'performance'
+  source_title: string
+  length_beats: number
+  armed: boolean
   title: string
   idea: string
   start_beat: number
@@ -227,6 +231,36 @@ export interface AgentState {
   messages: AgentMessage[]
   queue: AgentTransition[]
   error: string | null
+  /** Grows whenever the work log changes. Absent on engines that don't keep one. */
+  activity_version?: number
+  /** Steps in the work log right now. */
+  activity_count?: number
+}
+
+export type AgentActivityKind = 'tool' | 'summary' | 'specialist'
+export type AgentActivityStatus = 'running' | 'done' | 'error' | 'interrupted'
+
+/**
+ * One step of the AI DJ's work, from `GET /api/agent/activity` (oldest first, recent history only).
+ * A `specialist` is the main `plan_transition` call; its own steps point at it with `parent_id`.
+ */
+export interface AgentActivityEntry {
+  id: number
+  parent_id: number | null
+  /** The user message being answered, or null for work it started by itself. */
+  message_id: number | null
+  kind: AgentActivityKind
+  name: string
+  status: AgentActivityStatus
+  /** Unix milliseconds. */
+  at_ms: number
+  duration_ms: number | null
+  /** Public reasoning summary, or a tool call's stated reason. */
+  summary: string | null
+  input: unknown
+  output: unknown
+  /** Specialists only: the exact prompt the main agent wrote. */
+  brief: string | null
 }
 
 export type AgentRequest = { message: string } | { enabled: boolean }

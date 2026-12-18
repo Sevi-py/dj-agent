@@ -1,4 +1,4 @@
-//! Planned two-deck transitions: a list of timed moves the engine plays on the
+//! Planned two-deck transitions and mashups: a list of timed moves the engine plays on the
 //! outgoing deck's beat. This module holds the plan types, the channel automation
 //! and the dry run that vets a plan. `engine/performance.rs` drives the decks.
 //! The rules are documented for planners in `docs/PERFORMANCE.md`.
@@ -6,11 +6,11 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::dsp::ease;
+use crate::dsp::{db_to_gain, ease};
 use crate::protocol::{Command, Curve, DeckId, DeckTrack, Duration, Param};
 
 pub const MIN_LENGTH_BEATS: f64 = 4.0;
-pub const MAX_LENGTH_BEATS: f64 = 128.0;
+pub const MAX_LENGTH_BEATS: f64 = 1024.0;
 pub const MAX_MOVES: usize = 64;
 /// The plan has to start at least this many beats after the playhead.
 pub const MIN_LEAD_BEATS: f64 = 0.25;
@@ -18,6 +18,14 @@ pub const MIN_LEAD_BEATS: f64 = 0.25;
 pub const MATCH_LIMIT: f64 = 8.0;
 /// Incoming music that must remain after the handoff, in incoming beats.
 pub const MIN_REMAINING_BEATS: f64 = 16.0;
+/// Shortest score that counts as a mashup.
+pub const MIN_MASHUP_BEATS: f64 = 64.0;
+/// Share of a mashup's score during which both decks have to contribute.
+pub const MIN_MASHUP_OVERLAP: f64 = 0.6;
+/// Share of one of the two songs that a mashup has to play together with the other.
+pub const MIN_MASHUP_COVERAGE: f64 = 0.5;
+/// Gain (about -14 dB) below which a deck does not count as contributing to a mashup.
+const MIN_CONTRIBUTION: f32 = 0.2;
 /// The outgoing channel is released over the last part of the plan.
 pub(crate) const RELEASE_BEATS: f64 = 0.5;
 
@@ -32,7 +40,7 @@ pub struct Plan {
     pub start_beat: f64,
     /// Where the incoming song starts, in seconds. Snapped to its nearest beat.
     pub cue_seconds: f64,
-    /// Whole number of beats until the handoff, 4..128.
+    /// Whole number of beats until the handoff, 4..1024.
     pub length_beats: f64,
     /// Timed moves, at most 64.
     pub moves: Vec<Move>,
@@ -47,7 +55,7 @@ pub struct Move {
     pub command: Command,
 }
 
-/// Every automatable parameter of a channel.
+/// Every automatable parameter of a channel. `slot` relies on this order.
 pub(crate) fn channel_params(deck: DeckId) -> [Param; 12] {
     [
         Param::Volume { deck },
@@ -129,8 +137,22 @@ pub(crate) struct Automation {
 }
 
 fn slot(p: Param) -> Option<(usize, usize)> {
-    let deck = p.deck()?;
-    Some((deck.index(), channel_params(deck).iter().position(|q| *q == p)?))
+    let i = match p {
+        Param::Volume { .. } => 0,
+        Param::Trim { .. } => 1,
+        Param::EqLow { .. } => 2,
+        Param::EqMid { .. } => 3,
+        Param::EqHigh { .. } => 4,
+        Param::Filter { .. } => 5,
+        Param::StemVocals { .. } => 6,
+        Param::StemDrums { .. } => 7,
+        Param::StemInst { .. } => 8,
+        Param::EchoWet { .. } => 9,
+        Param::EchoFeedback { .. } => 10,
+        Param::Tempo { .. } => 11,
+        Param::Crossfader | Param::MasterVolume => return None,
+    };
+    Some((p.deck()?.index(), i))
 }
 
 impl Automation {
@@ -191,6 +213,18 @@ impl Automation {
             .max(self.get(Param::StemDrums { deck }))
             .max(self.get(Param::StemInst { deck }));
         self.get(Param::Volume { deck }) * stems
+    }
+
+    /// Like `audible`, but also sees through a deck hidden by its trim, EQ or filter.
+    fn contributes(&self, deck: DeckId) -> bool {
+        let eq = self
+            .get(Param::EqLow { deck })
+            .max(self.get(Param::EqMid { deck }))
+            .max(self.get(Param::EqHigh { deck }));
+        let cut = (self.get(Param::Trim { deck }) + eq).min(0.0);
+        // Close to either end the filter leaves only sub-bass or hiss.
+        self.get(Param::Filter { deck }).abs() < 0.9
+            && self.audible(deck) * db_to_gain(cut) >= MIN_CONTRIBUTION
     }
 }
 
@@ -258,6 +292,8 @@ pub(crate) struct Setup<'a> {
     /// Outgoing playhead and end of the song, in absolute beats.
     pub now: f64,
     pub end: f64,
+    /// Length of the whole outgoing song in beats.
+    pub from_beats: f64,
     /// By deck index.
     pub stems: [bool; 2],
     /// Outgoing channel as it is, incoming channel muted and neutral.
@@ -272,8 +308,9 @@ pub(crate) struct Vetted {
     pub moves: Vec<Move>,
 }
 
-pub(crate) fn vet(setup: Setup, plan: &Plan) -> Result<Vetted, String> {
-    let Setup { from, incoming, incoming_seconds, from_bpm, now, end, stems, mut automation } = setup;
+/// Check a plan against every rule, and with `mashup` against those for mashups too.
+pub(crate) fn vet(setup: Setup, plan: &Plan, mashup: bool) -> Result<Vetted, String> {
+    let Setup { from, incoming, incoming_seconds, from_bpm, now, end, from_beats, stems, mut automation } = setup;
     let to = from.other();
     let length = plan.length_beats;
 
@@ -284,6 +321,9 @@ pub(crate) fn vet(setup: Setup, plan: &Plan) -> Result<Vetted, String> {
         return Err(format!(
             "length_beats must be a whole number from {MIN_LENGTH_BEATS} to {MAX_LENGTH_BEATS}"
         ));
+    }
+    if mashup && length < MIN_MASHUP_BEATS {
+        return Err(format!("a mashup needs length_beats of at least {MIN_MASHUP_BEATS}"));
     }
     let start_beat = plan.start_beat.round();
     if (plan.start_beat - start_beat).abs() > 1e-3 {
@@ -312,12 +352,21 @@ pub(crate) fn vet(setup: Setup, plan: &Plan) -> Result<Vetted, String> {
     let bpm_at = |a: &Automation| from_bpm * (1.0 + a.get(Param::Tempo { deck: from }) as f64 / 100.0);
     let first_tempo = match_tempo(incoming.bpm, bpm_at(&automation));
     let matched = first_tempo.abs() <= MATCH_LIMIT;
+    if mashup && !matched {
+        return Err(format!(
+            "a mashup needs songs that can be beatmatched: the incoming one would have to change its \
+             tempo by {first_tempo:.1} %, the limit is {MATCH_LIMIT}"
+        ));
+    }
     // Incoming beats per outgoing beat: 1, or a power of two for half/double time.
     let ratio = incoming.bpm * (1.0 + first_tempo / 100.0) / bpm_at(&automation);
 
     let mut head = Head { at: 0.0, pos: 0.0, region: None, furthest: 0.0 };
     let mut launched = matched;
     let (mut incoming_beats, mut silence, mut clash) = (0.0, 0.0, 0.0);
+    let bends = matched && bends_tempo(&moves);
+    // Beats with both decks contributing, and how much new outgoing music they cover.
+    let (mut together, mut overlap, mut covered, mut heard) = (false, 0.0, 0.0, 0.0);
     let mut shaped = false;
     let mut next = 0;
     for step in 0..=(length * 4.0) as usize {
@@ -363,21 +412,34 @@ pub(crate) fn vet(setup: Setup, plan: &Plan) -> Result<Vetted, String> {
         }
         automation.seek(t);
         head.seek(t);
+        if together {
+            covered += head.furthest - heard;
+        }
+        heard = head.furthest;
 
-        let follow = (ratio * bpm_at(&automation) / incoming.bpm - 1.0) * 100.0;
-        if matched && shaped_tempo(&moves) && follow.abs() > 12.0 {
-            return Err(format!("the outgoing tempo at beat {t} would bend the beatmatched incoming deck by {follow:.1} %, the limit is 12"));
+        if bends {
+            let follow = (ratio * bpm_at(&automation) / incoming.bpm - 1.0) * 100.0;
+            if follow.abs() > 12.0 {
+                return Err(format!("the outgoing tempo at beat {t} would bend the beatmatched incoming deck by {follow:.1} %, the limit is 12"));
+            }
         }
         if step as f64 == length * 4.0 {
             break;
         }
-        let gap = match_tempo(incoming.bpm, bpm_at(&automation));
+        together = mashup && automation.contributes(from) && automation.contributes(to);
+        if together {
+            overlap += 0.25;
+        }
         let (out, inc) = (automation.audible(from), if launched { automation.audible(to) } else { 0.0 });
         silence = if out < 0.05 && inc < 0.05 { silence + 0.25 } else { 0.0 };
         if silence > 4.0 {
             return Err(format!("both decks are silent for more than 4 beats up to beat {t}"));
         }
-        if !matched && gap.abs() > 2.0 && out > 0.1 && inc > 0.1 {
+        if !matched
+            && out > 0.1
+            && inc > 0.1
+            && match_tempo(incoming.bpm, bpm_at(&automation)).abs() > 2.0
+        {
             clash += 0.25;
             if clash > 2.0 {
                 return Err(format!(
@@ -408,10 +470,33 @@ pub(crate) fn vet(setup: Setup, plan: &Plan) -> Result<Vetted, String> {
             left.max(0.0)
         ));
     }
+    if mashup {
+        if overlap < MIN_MASHUP_OVERLAP * length {
+            return Err(format!(
+                "both decks contribute together for only {overlap} of {length} beats, a mashup needs at least {:.0} %: \
+                 bring the quieter deck up sooner (volume, stems, EQ, filter) and keep it up longer",
+                MIN_MASHUP_OVERLAP * 100.0
+            ));
+        }
+        // Both songs in outgoing beats. Without loops, half of the shorter one is enough.
+        let incoming_total = incoming_seconds * incoming.bpm / 60.0 / ratio;
+        let (out, inc) = (covered / from_beats, overlap / incoming_total);
+        if out.max(inc) < MIN_MASHUP_COVERAGE - EPS {
+            return Err(format!(
+                "the overlap covers only {:.0} % of the outgoing and {:.0} % of the incoming song (a repeating loop \
+                 adds nothing to the outgoing one), a mashup needs {:.0} % of either: overlap about {:.0} beats, \
+                 half of the shorter song, and start early enough in both",
+                out * 100.0,
+                inc * 100.0,
+                MIN_MASHUP_COVERAGE * 100.0,
+                (MIN_MASHUP_COVERAGE * from_beats.min(incoming_total)).ceil()
+            ));
+        }
+    }
     Ok(Vetted { start_beat, cue_seconds, matched, moves })
 }
 
-fn shaped_tempo(moves: &[Move]) -> bool {
+fn bends_tempo(moves: &[Move]) -> bool {
     moves.iter().any(|m| matches!(m.command, Command::Ramp { param: Param::Tempo { .. }, .. }))
 }
 

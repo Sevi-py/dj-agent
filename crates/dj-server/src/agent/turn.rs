@@ -1,6 +1,11 @@
 //! One turn of the main DJ: its tool loop, the transition child and arming.
 
 mod opener;
+mod opening_mix;
+mod score;
+mod transport_controls;
+pub(super) use transport_controls::Skip;
+mod window;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -21,6 +26,7 @@ use serde_json::{json, Value};
 use super::booth::{self, Facts};
 use super::{backoff, clip, songs, End, Idea, Planned, Role};
 use crate::app::{deck_track, App, Prepared};
+use window::{mashup_blocker, Window};
 
 const MAIN: &str = include_str!("../../../../prompts/main.md");
 const TRANSITION: &str = include_str!("../../../../prompts/transition.md");
@@ -36,9 +42,35 @@ const MAX_CHAT_CHARS: usize = 1000;
 const MAX_IDEA_CHARS: usize = 300;
 const MAX_BRIEF_CHARS: usize = 1000;
 /// Room the child is told to leave for its own thinking, the review and the decode.
-const LEAD_SECONDS: f64 = 45.0;
+pub(super) const LEAD_SECONDS: f64 = 45.0;
 /// A plan that comes back with less time than this can't be armed any more.
-const MIN_LEAD_SECONDS: f64 = 8.0;
+pub(super) const MIN_LEAD_SECONDS: f64 = 12.0;
+const MAX_TRANSITION_BEATS: f64 = 128.0;
+
+/// What kind of score the specialist writes. Plain comments on the variants keep the schema a
+/// simple `enum`. The models read about them in `PlanTransition`.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Mode {
+    // A handoff.
+    #[default]
+    Transition,
+    // Both songs at once for most of the score. `Engine::validate_mashup` measures it.
+    Mashup,
+    // Free-form work with both songs.
+    Performance,
+}
+
+impl Mode {
+    /// Shortest and longest score.
+    fn beats(self) -> (f64, f64) {
+        match self {
+            Mode::Transition => (performance::MIN_LENGTH_BEATS, MAX_TRANSITION_BEATS),
+            Mode::Mashup => (performance::MIN_MASHUP_BEATS, performance::MAX_LENGTH_BEATS),
+            Mode::Performance => (performance::MIN_LENGTH_BEATS, performance::MAX_LENGTH_BEATS),
+        }
+    }
+}
 
 // ---------------------------------------------------------------- tools
 
@@ -52,11 +84,20 @@ struct GetSongs {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct PlanTransition {
+    /// On idle decks for a requested mashup or performance, choose BOTH songs now. This is the first
+    /// song on A. The second song is track_id. Approval starts playback. Do not start_set first.
+    #[serde(default)]
+    opener_track_id: Option<String>,
     /// The song to play next.
     track_id: String,
     /// What the user asked of this transition, such as timing or texture. Leave it out otherwise.
     #[serde(default)]
     request: Option<String>,
+    /// transition: a handoff over 4 to 128 beats. performance: free-form work with both songs over
+    /// 4 to 1024 beats. mashup: 64 to 1024 beats with both songs audible together for at least 60 %
+    /// of it and half the shorter song, only for tempos within 8 % (half and double time count).
+    #[serde(default)]
+    mode: Mode,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -90,6 +131,7 @@ struct Draft {
     start_beat: Option<f64>,
     cue_seconds: f64,
     length_beats: f64,
+    #[serde(deserialize_with = "score::deserialize_moves")]
     moves: Vec<Move>,
 }
 
@@ -113,18 +155,23 @@ fn tool<T: JsonSchema>(name: &str, description: &str) -> Value {
     function(name, description, parameters)
 }
 
-fn function(name: &str, description: &str, parameters: Value) -> Value {
+fn function(name: &str, description: &str, mut parameters: Value) -> Value {
+    parameters["properties"]["summary"] = json!({
+        "type":"string", "maxLength":240,
+        "description":"One short public note explaining the musical purpose of this action."
+    });
     json!({ "type": "function", "function": { "name": name, "description": description, "parameters": parameters } })
 }
 
 /// `idle` adds the tools that get a set started.
-fn main_tools(idle: bool) -> Vec<Value> {
+fn main_tools(idle: bool, user_controls: bool) -> Vec<Value> {
     let mut tools = vec![
+        clock_tool(),
         tool::<songs::Search>("search_library", "Search song metadata. Best fit first."),
         tool::<GetSongs>("get_songs", "Get the metadata of specific songs."),
         tool::<PlanTransition>(
             "plan_transition",
-            "Have a fresh specialist listen to both songs and propose the next unplanned transition. Can take a minute. Changes nothing on the decks.",
+            "Have a fresh specialist listen to both songs and propose the next unplanned transition, performance or mashup. Can take a minute. Changes nothing on the decks.",
         ),
         tool::<TransitionId>(
             "approve_transition",
@@ -136,79 +183,43 @@ fn main_tools(idle: bool) -> Vec<Value> {
         ),
         tool::<Sleep>("sleep", "End this turn and wake up later. The user and deck changes wake you earlier."),
     ];
+    if user_controls {
+        tools.extend(transport_controls::tools());
+    }
     if idle {
         tools.extend(opener::tools());
     }
     tools
 }
 
-fn child_tools() -> [Value; 2] {
+fn clock_tool() -> Value {
+    function("check_timing", "Read both live playheads, seconds left, next cue and planning budget. No deck changes.",
+        json!({"type":"object","properties":{},"additionalProperties":false}))
+}
+
+fn child_tools(mode: Mode) -> [Value; 3] {
     [
-        submit_tool(),
+        submit_tool(mode),
+        clock_tool(),
         tool::<Preview>(
             "preview_alignment",
-            "Optional. Snap one pair of positions to the beats and see the tempo change, exactly as submit_transition will.",
+            "Optional. Snap one pair of positions to the beats and see the tempo change, exactly as submit_transition will, with the lengths that fit from there.",
         ),
     ]
 }
 
 /// `Draft`, narrowed to the commands and parameters the engine accepts in one. The schema derived
 /// from `Command` is many times larger and recursive.
-pub(super) fn submit_tool() -> Value {
-    let deck = json!({ "enum": ["a", "b"] });
-    let param = json!({
-        "type": "object",
-        "properties": {
-            "kind": { "enum": [
-                "volume", "eq_low", "eq_mid", "eq_high", "filter", "stem_vocals", "stem_drums", "stem_inst",
-                "echo_wet", "echo_feedback", "tempo"
-            ] },
-            "deck": deck,
-        },
-        "required": ["kind", "deck"],
-    });
-    let command = |name: &str, description: &str, fields: Value| {
-        let mut required: Vec<&str> = fields.as_object().into_iter().flatten().map(|(k, _)| k.as_str()).collect();
-        required.retain(|k| *k != "curve");
-        required.push("type");
-        let mut properties = fields.clone();
-        properties["type"] = json!({ "const": name });
-        json!({ "type": "object", "description": description, "properties": properties, "required": required })
+pub(super) fn submit_tool(mode: Mode) -> Value {
+    let (min_beats, max_beats) = mode.beats();
+    let description = match mode {
+        Mode::Transition => "Submit the complete transition.",
+        Mode::Performance => "Submit the complete performance with both songs, ending in the handoff.",
+        Mode::Mashup => "Submit the complete mashup. Both channels must be audible together for at least 60 % of length_beats and for min_overlap_beats.",
     };
-    let number = json!({ "type": "number" });
-    let commands = [
-        command(
-            "set_param",
-            "Jump to a value. volume and stems 0..1, eq -40 (kill)..6 dB, filter -1 (low-pass)..1 (high-pass), echo_wet 0..1, echo_feedback 0..0.95. Not for tempo.",
-            json!({ "param": param, "value": number }),
-        ),
-        command(
-            "ramp",
-            "Glide to a value, ending by length_beats. tempo is in percent, -20..20, outgoing deck only, over at least 4 beats.",
-            json!({
-                "param": param,
-                "to": number,
-                "duration": {
-                    "type": "object",
-                    "properties": { "unit": { "const": "beats" }, "value": number },
-                    "required": ["unit", "value"],
-                },
-                "curve": { "enum": ["linear", "smooth", "ease_in", "ease_out"] },
-            }),
-        ),
-        command("set_echo", "Echo delay time, 0.0625..4 beats.", json!({ "deck": deck, "beats": number })),
-        command("reset_channel", "Back to neutral: volume 1, flat EQ, no filter, all stems, echo off.", json!({ "deck": deck })),
-        command(
-            "set_loop",
-            "Loop the outgoing deck from here.",
-            json!({ "deck": deck, "beats": { "enum": [0.125, 0.25, 0.5, 1, 2, 4, 8, 16, 32] } }),
-        ),
-        command("resize_loop", "Multiply the loop length, e.g. 0.5.", json!({ "deck": deck, "factor": number })),
-        command("exit_loop", "Play on past the loop.", json!({ "deck": deck })),
-    ];
     function(
         "submit_transition",
-        "Submit the complete transition.",
+        description,
         json!({
             "type": "object",
             "properties": {
@@ -219,19 +230,12 @@ pub(super) fn submit_tool() -> Value {
                         "start_seconds": { "type": "number", "description": "Where the transition starts, in seconds of the outgoing file. Snapped to the nearest beat." },
                         "start_beat": { "type": "number", "description": "The same as a beat of the outgoing grid. Give one of the two." },
                         "cue_seconds": { "type": "number", "description": "Where the incoming song starts, in seconds of its file. Snapped to the nearest beat." },
-                        "length_beats": { "type": "integer", "minimum": performance::MIN_LENGTH_BEATS, "maximum": performance::MAX_LENGTH_BEATS },
+                        "length_beats": { "type": "integer", "minimum": min_beats, "maximum": max_beats },
                         "moves": {
                             "type": "array",
                             "minItems": 1,
                             "maxItems": performance::MAX_MOVES,
-                            "items": {
-                                "type": "object",
-                                "properties": {
-                                    "at": { "type": "number", "description": "Beats after start_beat." },
-                                    "command": { "anyOf": commands },
-                                },
-                                "required": ["at", "command"],
-                            },
+                            "items": score::row_schema(),
                         },
                     },
                     "required": ["cue_seconds", "length_beats", "moves"],
@@ -247,15 +251,32 @@ fn parse<T: DeserializeOwned>(args: &str) -> Result<T, String> {
         .map_err(|e| format!("invalid arguments: {e}"))
 }
 
-/// (id, name, arguments) of every tool call in an assistant message.
-fn calls(reply: &Value) -> Vec<(String, String, String)> {
+struct Call {
+    id: String,
+    name: String,
+    args: String,
+    summary: Option<String>,
+}
+
+fn calls(app: &App, parent: Option<u64>, reply: &mut Value) -> Vec<Call> {
+    if let Some(Value::String(summary)) = reply.as_object_mut().and_then(|v| v.remove("_public_summary")) {
+        app.agent.note(parent, &summary);
+    }
     let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
-    reply["tool_calls"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|c| (text(&c["id"]), text(&c["function"]["name"]), text(&c["function"]["arguments"])))
-        .collect()
+    reply["tool_calls"].as_array().into_iter().flatten().map(|c| {
+        let name = text(&c["function"]["name"]);
+        let mut args = text(&c["function"]["arguments"]);
+        let mut summary = None;
+        if let Ok(Value::Object(mut obj)) = serde_json::from_str::<Value>(&args) {
+            if let Some(note) = obj.remove("summary") {
+                summary = note.as_str().map(|s| clip(s.trim(), 240));
+                args = Value::Object(obj).to_string();
+            } else if name == "submit_transition" {
+                summary = obj.get("idea").and_then(Value::as_str).map(|s| clip(s, MAX_IDEA_CHARS));
+            }
+        }
+        Call { id: text(&c["id"]), name, args, summary }
+    }).collect()
 }
 
 fn tool_result(id: &str, content: &Value) -> Value {
@@ -325,6 +346,7 @@ fn opening(app: &App, shown: &mut Vec<u64>) -> Option<Vec<Value>> {
     }));
     let update = json!({
         "type": "booth_update",
+        "new_plan_lead_seconds":LEAD_SECONDS,
         "reason": reason,
         "reply_to_user": i.reply_due,
         "continuous_mode": i.enabled,
@@ -343,7 +365,15 @@ fn taken(facts: &Facts, queue: &[Planned]) -> Vec<String> {
 }
 
 pub async fn run(app: &Arc<App>, epoch: u64) -> Result<End> {
-    let replying = app.agent.inner.lock().reply_due;
+    let (replying, user_controls) = {
+        let mut i = app.agent.inner.lock();
+        i.activity.message_id = if i.reply_due {
+            i.messages.iter().rev().find(|m| m.role == Role::User).map(|m| m.id)
+        } else {
+            None
+        };
+        (i.reply_due, i.reply_due && !i.touched)
+    };
     let mut shown = Vec::new();
     let Some(mut messages) = opening(app, &mut shown) else {
         return Ok(End::Sleep(Duration::from_secs(30)));
@@ -355,9 +385,9 @@ pub async fn run(app: &Arc<App>, epoch: u64) -> Result<End> {
             break;
         }
         app.agent.set_status("Thinking");
-        let tools = main_tools(opener::available(app, epoch));
-        let reply = ask_main(app, &messages, &tools).await?;
-        let calls = calls(&reply);
+        let tools = main_tools(opener::available(app, epoch), user_controls);
+        let mut reply = ask_main(app, &messages, &tools).await?;
+        let calls = calls(app, None, &mut reply);
         messages.push(reply);
         if calls.is_empty() {
             break;
@@ -367,13 +397,25 @@ pub async fn run(app: &Arc<App>, epoch: u64) -> Result<End> {
         // Never allow a batched plan + guessed ID to bypass that round trip.
         let reviewed = shown.len();
         let last = calls.len() - 1;
-        for (n, (id, name, args)) in calls.iter().enumerate() {
+        let planning = calls.iter().any(|c| c.name == "plan_transition");
+        for (n, Call { id, name, args, summary }) in calls.iter().enumerate() {
+            let action = app.agent.begin(None, name, args, summary.clone());
             let unseen = name == "approve_transition"
                 && parse::<TransitionId>(args).is_ok_and(|t| !shown[..reviewed].contains(&t.id));
             let result = if unseen {
                 Err("Review the returned proposal before approving it in a separate request.".into())
+            } else if name == "sleep" && (planning || app.agent.inner.lock().queue.first().is_some_and(|p| !p.armed)) {
+                Ok(json!({"sleeping_seconds":0, "reason":"Review the returned proposal immediately."}))
+            } else if name == "plan_transition" && app.agent.inner.lock().queue.first().is_some_and(|p| !p.armed) {
+                Err("Review and approve or discard the first proposal before planning another.".into())
+            } else if matches!(name.as_str(), "seek_song" | "skip_to_transition") && n < MAX_CALLS {
+                if user_controls {
+                    transport_controls::call(app, epoch, name, args)
+                } else {
+                    Err("Skipping requires a current user request.".into())
+                }
             } else if n < MAX_CALLS {
-                call(app, epoch, name, args, &mut children, &mut nap).await
+                call(app, epoch, name, args, &mut children, &mut nap, action.id).await
             } else {
                 Err(format!("at most {MAX_CALLS} tool calls per response"))
             };
@@ -381,6 +423,7 @@ pub async fn run(app: &Arc<App>, epoch: u64) -> Result<End> {
                 Ok(v) => json!({ "result": v }),
                 Err(e) => json!({ "error": e }),
             };
+            action.finish(&content);
             // `plan_transition` returns the plan itself.
             shown.extend(content["result"]["plan"].is_object().then(|| content["result"]["id"].as_u64()).flatten());
             if n == last {
@@ -402,8 +445,10 @@ async fn call(
     args: &str,
     children: &mut usize,
     nap: &mut Option<Duration>,
+    activity_id: u64,
 ) -> Result<Value, String> {
     match name {
+        "check_timing" => Ok(booth::timing(app)),
         "search_library" => {
             let s: songs::Search = parse(args)?;
             let facts = Facts::read(&app.engine.lock());
@@ -430,13 +475,22 @@ async fn call(
                 return Err(format!("at most {MAX_CHILDREN} plans per turn; end the turn or sleep"));
             }
             *children += 1;
-            plan(app, epoch, parse(args)?).await
+            plan(app, epoch, parse(args)?, Some(activity_id)).await
         }
         "approve_transition" => approve(app, epoch, parse::<TransitionId>(args)?.id).await,
         "discard_transition" => discard(app, parse::<TransitionId>(args)?.id),
         "start_set" | "load_song" | "set_channel_volume" => opener::call(app, epoch, name, args).await,
         "sleep" => {
-            let seconds = parse::<Sleep>(args)?.seconds.clamp(5.0, 300.0);
+            let mut seconds = parse::<Sleep>(args)?.seconds.clamp(5.0, 300.0);
+            // Never sleep through the last useful opportunity to request the first score.
+            let engine = app.engine.lock();
+            let i = app.agent.inner.lock();
+            if i.enabled && i.queue.is_empty() {
+                if let Some(deck) = engine.peek().decks.iter().find(|d| d.playing) {
+                    let left = (deck.duration - deck.position) / (1.0 + deck.tempo as f64 / 100.0);
+                    seconds = seconds.min((left - LEAD_SECONDS - 20.0).max(5.0));
+                }
+            }
             *nap = Some(Duration::from_secs_f64(if cfg!(test) { seconds / 1000.0 } else { seconds }));
             Ok(json!({ "sleeping_seconds": seconds }))
         }
@@ -448,6 +502,7 @@ async fn call(
 
 /// The song a transition leaves, and the beats it may start at.
 struct Departure {
+    opening: bool,
     deck: DeckId,
     source: Track,
     /// Its tempo fader by then, in percent.
@@ -457,6 +512,32 @@ struct Departure {
     earliest: f64,
     /// Enforced.
     min: f64,
+}
+
+impl Departure {
+    /// Its tempo at the start, in BPM.
+    fn bpm(&self) -> f64 {
+        self.source.bpm * (1.0 + self.tempo / 100.0)
+    }
+}
+
+/// Beat of a plan where an incoming deck that isn't beatmatched starts: its first volume move.
+fn launch_beat(plan: &Plan, incoming: DeckId) -> f64 {
+    let volume = Param::Volume { deck: incoming };
+    let raises = |m: &&Move| match m.command {
+        Command::SetParam { param, value } => param == volume && value > 0.0,
+        Command::Ramp { param, to, .. } => param == volume && to > 0.0,
+        Command::ResetChannel { deck } => deck == incoming,
+        _ => false,
+    };
+    plan.moves.iter().filter(raises).map(|m| m.at).fold(plan.length_beats, f64::min)
+}
+
+// A tempo fade has to finish before a score starts, so its target counts.
+fn opening_tempo(engine: &Engine, deck: DeckId) -> f64 {
+    let ramps = engine.peek().ramps;
+    let fade = ramps.iter().find(|r| r.param == Param::Tempo { deck });
+    fade.map_or(engine.deck(deck).tempo as f64, |r| r.to as f64)
 }
 
 fn departure(app: &App) -> Result<Departure, String> {
@@ -473,22 +554,40 @@ fn departure(app: &App) -> Result<Departure, String> {
     let (playing_now, tempo, earliest, min) = match i.queue.last() {
         // It has to land before it can leave. Half and double time count beats differently.
         Some(p) => {
-            let bpm = engine.deck(p.from).effective_bpm();
+            let own = engine.deck(p.from).track_bpm();
+            let bpm = p.start_bpm;
             let (change, matched) = beatmatch(source.bpm, bpm);
-            let tempo = if matched { change } else { 0.0 };
-            let beats = p.plan.length_beats * source.bpm * (1.0 + tempo / 100.0) / bpm;
+            let ramps = p.plan.moves.iter().filter_map(|m| match m.command {
+                Command::Ramp { param: Param::Tempo { .. }, to, .. } => Some((m.at, own * (1.0 + to as f64 / 100.0))),
+                _ => None,
+            });
+            let (tempo, beats) = if matched {
+                // It follows the outgoing tempo, beat for beat, and keeps where that ends up.
+                let last = ramps.max_by(|a, b| a.0.total_cmp(&b.0)).map_or(bpm, |r| r.1);
+                let rate = 1.0 + change / 100.0;
+                ((rate * last / bpm - 1.0) * 100.0, p.plan.length_beats * source.bpm * rate / bpm)
+            } else {
+                // At its own tempo from where it comes in. The slowest outgoing beat is the safe guess.
+                let slowest = ramps.map(|r| r.1).fold(bpm, f64::min);
+                let heard = p.plan.length_beats - launch_beat(&p.plan, deck);
+                (0.0, heard * source.bpm / slowest)
+            };
             let landed = booth::beat_at(&source, p.plan.cue_seconds) + beats;
-            (false, tempo, bar(landed + 16.0), landed + 1.0)
+            let per_second = source.bpm * (1.0 + tempo / 100.0) / 60.0;
+            (false, tempo, bar(landed + LEAD_SECONDS * per_second), landed + MIN_LEAD_SECONDS * per_second)
         }
         None => {
             let d = engine.deck(deck);
             let per_second = d.effective_bpm() / 60.0;
-            let left = (booth::end_beat(&source) - d.beat()).max(0.0) / per_second;
-            let lead = LEAD_SECONDS.min(left * 0.35);
-            (true, d.tempo as f64, bar(d.beat() + lead * per_second), d.beat() + MIN_LEAD_SECONDS.min(left * 0.1) * per_second)
+            let tempo = opening_tempo(&engine, deck);
+            let per_second = per_second.max(d.track_bpm() * (1.0 + tempo / 100.0) / 60.0);
+            // Prefer a long runway for full-audio work, reserving room for the music itself.
+            let left = (booth::end_beat(&source) - d.beat()) / per_second;
+            let lead = (left - 75.0).clamp(LEAD_SECONDS, 100.0);
+            (true, tempo, bar(d.beat() + lead * per_second), d.beat() + MIN_LEAD_SECONDS * per_second)
         }
     };
-    Ok(Departure { deck, source, tempo, playing_now, earliest, min })
+    Ok(Departure { opening: false, deck, source, tempo, playing_now, earliest, min })
 }
 
 /// Tempo change in percent that puts a song on the beat, and whether the engine will apply it.
@@ -519,7 +618,7 @@ fn align(d: &Departure, incoming: &DeckTrack, start_beat: f64, cue_seconds: f64)
         return Err(format!("cue_seconds must be inside the incoming song (0 to {:.1})", incoming.duration));
     }
     let cue_seconds = performance::snap_cue(incoming, cue_seconds);
-    let (tempo_percent, matched) = beatmatch(incoming.bpm, s.bpm * (1.0 + d.tempo / 100.0));
+    let (tempo_percent, matched) = beatmatch(incoming.bpm, d.bpm());
     Ok(Alignment {
         start_beat,
         start_seconds: booth::seconds_at(s, start_beat),
@@ -530,8 +629,28 @@ fn align(d: &Departure, incoming: &DeckTrack, start_beat: f64, cue_seconds: f64)
     })
 }
 
+/// Everything the engine demands of a score in this mode. Changes nothing.
+fn validate(
+    engine: &Engine,
+    mode: Mode,
+    from: DeckId,
+    source_id: &str,
+    incoming: &DeckTrack,
+    stems: bool,
+    plan: &Plan,
+) -> Result<(), String> {
+    let (min, max) = mode.beats();
+    if !(min..=max).contains(&plan.length_beats) {
+        return Err(format!("length_beats must be a whole number from {min} to {max} in this mode"));
+    }
+    match mode {
+        Mode::Mashup => engine.validate_mashup(from, source_id, incoming, stems, plan),
+        _ => engine.validate_performance(from, source_id, incoming, stems, plan),
+    }
+}
+
 /// A silent stand-in for the decks as they will be once the outgoing song plays alone.
-fn rehearse(d: &Departure, incoming: &DeckTrack, stems: bool, plan: &Plan) -> Result<(), String> {
+fn rehearse(mode: Mode, d: &Departure, incoming: &DeckTrack, stems: bool, plan: &Plan) -> Result<(), String> {
     const RATE: u32 = 1000;
     let silence = |seconds: f64| {
         let samples = vec![0.0; (seconds * RATE as f64) as usize * 2];
@@ -544,12 +663,18 @@ fn rehearse(d: &Departure, incoming: &DeckTrack, stems: bool, plan: &Plan) -> Re
     engine.install_track(d.deck, deck_track(&d.source), audio, source_stems);
     engine.apply(Command::SetParam { param: Param::Tempo { deck: d.deck }, value: d.tempo as f32 });
     engine.apply(Command::Play { deck: d.deck });
-    engine.validate_performance(d.deck, &d.source.id, incoming, stems, plan)
+    validate(&engine, mode, d.deck, &d.source.id, incoming, stems, plan)
 }
 
 /// Put the draft on the beat and check what can be checked while the child can still fix it.
 /// Arming checks everything again.
-fn check(app: &App, d: &Departure, incoming: &Track, s: Submission) -> Result<(String, Plan, Alignment), String> {
+fn check(
+    app: &App,
+    mode: Mode,
+    d: &Departure,
+    incoming: &Track,
+    s: Submission,
+) -> Result<(String, Plan, Alignment), String> {
     let idea = clip(s.idea.trim(), MAX_IDEA_CHARS);
     if idea.is_empty() {
         return Err("describe the idea".into());
@@ -572,15 +697,39 @@ fn check(app: &App, d: &Departure, incoming: &Track, s: Submission) -> Result<(S
     };
     let stems = incoming.stems == StemStatus::Ready;
     if d.playing_now {
-        app.engine.lock().validate_performance(d.deck, &d.source.id, &track, stems, &plan)?;
+        validate(&app.engine.lock(), mode, d.deck, &d.source.id, &track, stems, &plan)?;
     } else {
-        rehearse(d, &track, stems, &plan)?;
+        rehearse(mode, d, &track, stems, &plan)?;
     }
     Ok((idea, plan, at))
 }
 
-pub(super) async fn plan(app: &Arc<App>, epoch: u64, args: PlanTransition) -> Result<Value, String> {
-    let mut d = departure(app)?;
+pub(super) fn brief(request: Option<&str>) -> String {
+    clip(request.map(str::trim).filter(|r| !r.is_empty()).unwrap_or("No special request."), MAX_BRIEF_CHARS)
+}
+
+pub(super) async fn plan(app: &Arc<App>, epoch: u64, args: PlanTransition, parent: Option<u64>) -> Result<Value, String> {
+    let source = || match &args.opener_track_id {
+        None => departure(app),
+        Some(id) => {
+            if args.mode == Mode::Transition || !opener::available(app, epoch) {
+                return Err("opener_track_id requires idle decks and a user request for a mashup or performance".into());
+            }
+            let source = app.library.get(id).filter(songs::playable).ok_or("choose a playable opener")?;
+            Ok(Departure {
+                opening: true, deck: DeckId::A, source, tempo: 0.0, playing_now: false,
+                earliest: 4.0, min: 4.0,
+            })
+        }
+    };
+    let mut d = source()?;
+    if d.opening {
+        app.engine.lock().ready_for_opening()?;
+    }
+    let assigned_start = d.earliest;
+    if assigned_start + 0.25 >= booth::end_beat(&d.source) {
+        return Err(format!("too late to commission a new score: leave at least {LEAD_SECONDS} seconds before the start"));
+    }
     let incoming = app
         .library
         .get(&args.track_id)
@@ -598,25 +747,43 @@ pub(super) async fn plan(app: &Arc<App>, epoch: u64, args: PlanTransition) -> Re
     if incoming.id == d.source.id || taken.contains(&incoming.id) {
         return Err("this song is already playing or planned".into());
     }
+    let (mode, track) = (args.mode, deck_track(&incoming));
+    let possible = |d: &Departure| match mode {
+        Mode::Mashup => mashup_blocker(d, &track)
+            .map_or(Ok(()), |why| Err(format!("these songs can't be a mashup now: {why}; change the song or the mode"))),
+        _ => Ok(()),
+    };
+    possible(&d)?;
     app.agent.set_status(format!("Planning the mix into {}", incoming.title));
 
     let song = |t: &Track| songs::json(t, app.agent.inner.lock().played.contains(&t.id));
-    let brief = args.request.as_deref().map(str::trim).filter(|r| !r.is_empty()).unwrap_or("No special request.");
     let system = format!(
         "{}\n\n## The resident DJ's brief\n\nThe JSON string on the next line is the whole brief.\n\n{}\n",
         TRANSITION.trim_end(),
-        json!(clip(brief, MAX_BRIEF_CHARS))
+        json!(brief(args.request.as_deref()))
     );
+    // The most room there is: from the first possible bar, with the incoming song from its top.
+    let cue = performance::snap_cue(&track, 0.0);
+    let (tempo_percent, matched) = beatmatch(track.bpm, d.bpm());
+    let mut window = json!(Window::new(mode, &d, &track, d.earliest, cue));
+    window["start_beat"] = json!(d.earliest);
+    window["cue_seconds"] = json!(cue);
+    window["tempo_percent"] = json!(tempo_percent);
+    window["matched"] = json!(matched);
     let assignment = json!({
         "type": "plan_transition",
+        "timing":booth::timing(app),
+        "mode": mode,
+        "window": window,
         "outgoing": song(&d.source),
         "outgoing_deck": d.deck,
-        "outgoing_bpm": d.source.bpm * (1.0 + d.tempo / 100.0),
+        "outgoing_bpm": d.bpm(),
         "outgoing_end_beat": booth::end_beat(&d.source),
         "incoming": song(&incoming),
         "incoming_deck": d.deck.other(),
         "earliest_start_beat": d.earliest,
         "playing_now": d.playing_now,
+        "opening": d.opening,
         "recent_ideas": recent,
         "now": booth::view(app, None),
     });
@@ -627,35 +794,57 @@ pub(super) async fn plan(app: &Arc<App>, epoch: u64, args: PlanTransition) -> Re
     let audio = [d.source.id.clone(), incoming.id.clone()];
     let mut problem = "the specialist never submitted a plan".to_string();
     for left in (0..CHILD_REQUESTS).rev() {
-        let reply = match complete(app, &messages, &child_tools(), &audio, |_| {}).await {
+        let mut reply = match complete(app, &messages, &child_tools(mode), &audio, |_| {}).await {
             Ok(reply) => reply,
             // Do not resend full audio on transport failures. The conductor backs off.
             Err(e) => return Err(format!("Transition provider failed: {e:#}")),
         };
+        // Log even a late submission that cannot safely be used. Dropped calls show as interrupted.
+        let calls = calls(app, parent, &mut reply);
+        let actions: Vec<_> = calls.iter().map(|c| app.agent.begin(parent, &c.name, &c.args, c.summary.clone())).collect();
         // The song may have moved on, or ended, while the child was listening.
-        let fresh = departure(app)?;
+        let fresh = source()?;
         if (fresh.deck, &fresh.source.id) != (d.deck, &d.source.id) {
             return Err("the outgoing song changed while planning".into());
         }
         d = fresh;
-        let calls = calls(&reply);
+        // Preserve the original deadline. Do not slide it forward by 45 s after each model response.
+        d.min = assigned_start.max(d.min);
+        d.earliest = (d.min / 4.0).ceil() * 4.0;
+        if d.min + 0.25 >= booth::end_beat(&d.source) {
+            return Err("no safe review window remains".into());
+        }
+        // The tempo may have changed. Don't pay for another listen that can't lead anywhere.
+        possible(&d)?;
         messages.push(reply);
-        for (id, name, args) in &calls {
+        for (Call { id, name, args, .. }, action) in calls.iter().zip(actions) {
             let mut result = match name.as_str() {
-                "submit_transition" => match parse(args).and_then(|s| check(app, &d, &incoming, s)) {
-                    Ok(done) => return propose(app, epoch, &d, &incoming, done),
+                "submit_transition" => match parse(args).and_then(|s| check(app, mode, &d, &incoming, s)) {
+                    Ok(done) => {
+                        let outcome = propose(app, epoch, mode, &d, &incoming, done);
+                        action.finish(&match &outcome {
+                            Ok(v) => json!({"result":{"proposal_id":v["id"], "status":"pending review"}}),
+                            Err(e) => json!({"error":e}),
+                        });
+                        return outcome;
+                    }
                     Err(e) => {
                         problem = e;
                         json!({ "error": problem })
                     }
                 },
+                "check_timing" => json!({"result":booth::timing(app)}),
                 "preview_alignment" => parse::<Preview>(args)
                     .and_then(|p| {
-                        align(&d, &deck_track(&incoming), booth::beat_at(&d.source, p.start_seconds), p.cue_seconds)
+                        let a = align(&d, &track, booth::beat_at(&d.source, p.start_seconds), p.cue_seconds)?;
+                        let mut v = json!(a);
+                        v["window"] = json!(Window::new(mode, &d, &track, a.start_beat, a.cue_seconds));
+                        Ok(v)
                     })
                     .map_or_else(|e| json!({ "error": e }), |a| json!({ "result": a })),
-                _ => json!({ "error": "the tools are submit_transition and preview_alignment" }),
+                _ => json!({ "error": "the tools are submit_transition, preview_alignment and check_timing" }),
             };
+            action.finish(&result);
             result["earliest_start_beat"] = json!(d.earliest);
             result["requests_left"] = json!(left);
             messages.push(tool_result(id, &result));
@@ -670,6 +859,7 @@ pub(super) async fn plan(app: &Arc<App>, epoch: u64, args: PlanTransition) -> Re
 fn propose(
     app: &App,
     epoch: u64,
+    mode: Mode,
     d: &Departure,
     incoming: &Track,
     (idea, plan, at): (String, Plan, Alignment),
@@ -681,6 +871,9 @@ fn propose(
     let id = i.next_transition;
     i.next_transition += 1;
     let p = Planned {
+        opening: d.opening,
+        start_bpm: d.bpm(),
+        mode,
         id,
         from: d.deck,
         source_id: d.source.id.clone(),
@@ -733,14 +926,20 @@ pub(super) async fn approve(app: &Arc<App>, epoch: u64, id: u64) -> Result<Value
         if p.armed {
             return Err("already armed".into());
         }
-        i.current(&Facts::read(&engine))?;
+        if !p.opening {
+            i.current(&Facts::read(&engine))?;
+        }
         (p.clone(), app.load_generation(p.from.other()))
     };
+    if p.opening {
+        return opening_mix::approve(app, epoch, p).await;
+    }
     let to = p.from.other();
     let incoming = app.library.get(&p.track_id).ok_or("the song is no longer in the library")?;
     let stems = incoming.stems == StemStatus::Ready;
     // Don't spend a decode on a plan that is already too late.
-    let early = app.engine.lock().validate_performance(p.from, &p.source_id, &deck_track(&incoming), stems, &p.plan);
+    let early =
+        validate(&app.engine.lock(), p.mode, p.from, &p.source_id, &deck_track(&incoming), stems, &p.plan);
     if let Err(e) = early {
         return Err(reject(app, id, e));
     }
@@ -762,19 +961,34 @@ pub(super) async fn approve(app: &Arc<App>, epoch: u64, id: u64) -> Result<Value
     }
     // All or nothing: a plan that no longer fits leaves the deck as it is. The clones keep the
     // big buffers alive until the locks are gone, whichever way this goes.
-    let installed = engine.install_performance(
-        p.from,
-        &p.source_id,
-        ready.info,
-        ready.buffers.clone(),
-        ready.stems.clone(),
-        p.plan.clone(),
-    );
+    // Installing vets the plan against the decoded audio, but doesn't know about mashups.
+    let still_fits = match p.mode {
+        Mode::Mashup => {
+            validate(&engine, p.mode, p.from, &p.source_id, &ready.info, ready.stems.is_some(), &p.plan)
+        }
+        _ => Ok(()),
+    };
+    let installed = still_fits.and_then(|()| {
+        engine.install_performance(
+            p.from,
+            &p.source_id,
+            ready.info,
+            ready.buffers.clone(),
+            ready.stems.clone(),
+            p.plan.clone(),
+        )
+    });
     let source = engine.deck(p.from);
-    let starts_in = (p.plan.start_beat - source.beat()) * 60.0 / source.effective_bpm().max(1.0);
+    let mut starts_in = (p.plan.start_beat - source.beat()) * 60.0 / source.effective_bpm().max(1.0);
+    let mut skip = None;
     if installed.is_ok() {
         app.claim_deck(to);
+        i.queue[0].start_bpm = source.track_bpm() * (1.0 + opening_tempo(&engine, p.from) / 100.0);
         i.queue[0].armed = true;
+        skip = transport_controls::after_approval(&mut engine, &mut i);
+        if let Some(seconds) = skip.as_ref().and_then(|v| v["transition_in_seconds"].as_f64()) {
+            starts_in = seconds;
+        }
     } else {
         i.queue.clear();
     }
@@ -782,7 +996,7 @@ pub(super) async fn approve(app: &Arc<App>, epoch: u64, id: u64) -> Result<Value
     drop(i);
     drop(engine);
     installed.map_err(|e| rejected(&e))?;
-    Ok(json!({ "armed": true, "starts_in_seconds": starts_in.round() }))
+    Ok(json!({ "armed": true, "starts_in_seconds": starts_in.round(), "skip":skip }))
 }
 
 fn rejected(why: &str) -> String {

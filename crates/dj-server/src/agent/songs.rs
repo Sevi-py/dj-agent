@@ -3,6 +3,7 @@
 use std::collections::VecDeque;
 
 use dj_core::library::{StemStatus, Track};
+use dj_core::performance::{match_tempo, MATCH_LIMIT};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -25,6 +26,10 @@ pub struct Search {
     pub genre: Option<String>,
     pub bpm_min: Option<f64>,
     pub bpm_max: Option<f64>,
+    /// Only songs the engine can beatmatch to this effective BPM, including half/double time.
+    pub match_bpm: Option<f64>,
+    /// True for songs with separate vocal, drum and instrumental controls.
+    pub stems: Option<bool>,
     /// Camelot key such as "8A". Matches harmonically compatible keys too.
     pub camelot: Option<String>,
     /// 0..1
@@ -117,6 +122,8 @@ pub fn search(
                 && genre.as_ref().is_none_or(|g| t.genre.as_ref().is_some_and(|x| x.to_lowercase().contains(g)))
                 && s.bpm_min.is_none_or(|v| t.bpm >= v)
                 && s.bpm_max.is_none_or(|v| t.bpm <= v)
+                && s.match_bpm.is_none_or(|v| v > 0.0 && match_tempo(t.bpm, v).abs() <= MATCH_LIMIT)
+                && s.stems.is_none_or(|want| (t.stems == StemStatus::Ready) == want)
                 && s.energy_min.is_none_or(|v| t.energy >= v)
                 && s.energy_max.is_none_or(|v| t.energy <= v)
                 && s.camelot.as_ref().is_none_or(|c| t.camelot.as_ref().is_some_and(|x| harmonic(c, x)))
@@ -171,6 +178,21 @@ mod tests {
         assert_eq!(ids(&run(Search { query: Some("HOUSE near".into()), ..Default::default() }).1), ["near"]);
         assert_eq!(ids(&run(Search { camelot: Some("1b".into()), ..Default::default() }).1), ["far"]);
         assert_eq!(ids(&run(Search { bpm_min: Some(124.5), ..Default::default() }).1), ["near"]);
+    }
+
+    #[test]
+    fn mashup_search_uses_the_engine_tempo_and_stem_readiness() {
+        let tracks = || {
+            let mut half = track("half", 62.0, "8A", "House");
+            let mut far = track("far", 88.0, "8A", "House");
+            half.stems = StemStatus::Ready;
+            far.stems = StemStatus::Ready;
+            vec![half, far, track("no-stems", 124.0, "8A", "House")]
+        };
+        let run = |s: Search| search(tracks(), None, &[], &VecDeque::new(), &s).1;
+        let filter = Search { match_bpm: Some(124.0), stems: Some(true), ..Default::default() };
+        assert_eq!(ids(&run(filter)), ["half"]);
+        assert_eq!(ids(&run(Search { match_bpm: Some(124.0), ..Default::default() })), ["half", "no-stems"]);
     }
 
     #[test]

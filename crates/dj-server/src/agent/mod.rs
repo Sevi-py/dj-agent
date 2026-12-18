@@ -2,6 +2,7 @@
 //!
 //! Lock order: engine first, then `Agent::inner`. Never take the engine while holding `inner`.
 
+mod activity;
 mod booth;
 // Tests script the model instead.
 #[cfg_attr(test, allow(dead_code, unused_imports))]
@@ -54,6 +55,10 @@ pub struct Message {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct QueueItem {
+    mode: turn::Mode,
+    pub source_title: String,
+    pub length_beats: f64,
+    pub armed: bool,
     pub title: String,
     pub idea: String,
     pub start_beat: f64,
@@ -61,6 +66,8 @@ pub struct QueueItem {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct AgentState {
+    pub activity_version: u64,
+    pub activity_count: usize,
     pub enabled: bool,
     pub configured: bool,
     pub status: String,
@@ -71,6 +78,11 @@ pub struct AgentState {
 
 #[derive(Clone)]
 struct Planned {
+    /// Both songs are prepared together from idle decks.
+    opening: bool,
+    /// Effective tempo before the first move, even during a later tempo ramp.
+    start_bpm: f64,
+    mode: turn::Mode,
     id: u64,
     from: DeckId,
     source_id: String,
@@ -85,11 +97,14 @@ struct Planned {
 
 #[derive(Clone, Serialize)]
 struct Idea {
+    mode: turn::Mode,
     title: String,
     idea: String,
 }
 
 struct Inner {
+    activity: activity::Log,
+    skip: Option<turn::Skip>,
     enabled: bool,
     status: String,
     messages: VecDeque<Message>,
@@ -171,7 +186,11 @@ impl Inner {
             }
             if inc.playing && !out.playing && inc.track.as_ref() == Some(&p.track_id) {
                 let done = self.queue.remove(0);
-                self.recent.push_back(Idea { title: format!("{} → {}", done.source_title, done.title), idea: done.idea });
+                self.recent.push_back(Idea {
+                    mode: done.mode,
+                    title: format!("{} → {}", done.source_title, done.title),
+                    idea: done.idea,
+                });
                 if self.recent.len() > MAX_IDEAS {
                     self.recent.pop_front();
                 }
@@ -180,7 +199,9 @@ impl Inner {
                 self.queue.clear();
                 "The armed transition was cancelled."
             }
-        } else if out.playing && !inc.playing && out.track.as_ref() == Some(&p.source_id) {
+        } else if p.opening && self.reply_due && !self.touched && !out.playing && !inc.playing {
+            return;
+        } else if !p.opening && out.playing && !inc.playing && out.track.as_ref() == Some(&p.source_id) {
             return;
         } else {
             self.queue.clear();
@@ -239,6 +260,8 @@ impl Agent {
         let now = Instant::now();
         Self {
             inner: Mutex::new(Inner {
+                activity: activity::Log::default(),
+                skip: None,
                 enabled: true,
                 status: "Ready for a request".into(),
                 messages: VecDeque::new(),
@@ -278,6 +301,8 @@ impl Agent {
 
     fn view(&self, i: &Inner) -> AgentState {
         AgentState {
+            activity_version: i.activity.version,
+            activity_count: i.activity.total,
             enabled: i.enabled,
             configured: self.configured(),
             status: i.status.clone(),
@@ -285,7 +310,15 @@ impl Agent {
             queue: i
                 .queue
                 .iter()
-                .map(|p| QueueItem { title: p.title.clone(), idea: p.idea.clone(), start_beat: p.plan.start_beat })
+                .map(|p| QueueItem {
+                    mode: p.mode,
+                    source_title: p.source_title.clone(),
+                    title: p.title.clone(),
+                    idea: p.idea.clone(),
+                    start_beat: p.plan.start_beat,
+                    length_beats: p.plan.length_beats,
+                    armed: p.armed,
+                })
                 .collect(),
             error: i.error.clone(),
         }
@@ -321,7 +354,10 @@ impl Agent {
         }
     }
 
-    fn interrupt(&self, _held: &mut Inner) {
+    fn interrupt(&self, held: &mut Inner) {
+        if held.queue.first().is_some_and(|p| p.opening && !p.armed) {
+            held.queue.clear();
+        }
         self.epoch.send_modify(|e| *e += 1);
     }
 
@@ -362,6 +398,7 @@ impl Agent {
             i.reason = "The user turned continuous mode on.".into();
             self.interrupt(&mut i);
             if !enabled {
+                i.skip = None;
                 // Finish what the crowd already hears. Drop everything else.
                 let running = engine.performance_active() && i.queue.first().is_some_and(|p| p.started(&engine));
                 if running {
@@ -392,6 +429,7 @@ impl Agent {
         };
         i.reason = format!("The user used the controls: {}", clip(&detail, 200));
         i.touched = true;
+        i.skip = None;
         let now = Instant::now();
         i.quiet_until = now + QUIET;
         if i.failures == 0 {
@@ -469,6 +507,8 @@ impl Agent {
             "Off".into()
         } else if let (Err(why), false) = (current, i.reply_due) {
             why.into()
+        } else if !i.reply_due && i.queue.is_empty() && current.is_ok_and(|d| !facts.deck(d).time_to_plan) {
+            "Too late to plan a new mix".into()
         } else if !i.needs_turn() {
             match i.queue.first() {
                 Some(p) if facts.deck(p.from).beat >= p.plan.start_beat => format!("Mixing into {}", p.title),

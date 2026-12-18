@@ -54,6 +54,7 @@ pub fn router(app: Arc<App>, web_dist: Option<PathBuf>) -> Router {
         .route("/commands", post(commands))
         .route("/schema", get(schema))
         .route("/agent", get(agent_state).post(agent))
+        .route("/agent/activity", get(agent_activity))
         .route("/tracks", get(tracks))
         .route("/tracks/upload", post(upload).layer(DefaultBodyLimit::max(MAX_UPLOAD)))
         .route("/tracks/{id}/waveform", get(waveform))
@@ -117,6 +118,10 @@ async fn command(State(app): State<Arc<App>>, Json(cmd): Json<Command>) -> Json<
 
 async fn commands(State(app): State<Arc<App>>, Json(cmds): Json<Vec<Command>>) -> Json<Vec<CommandResult>> {
     Json(cmds.into_iter().map(|c| app.execute(c)).collect())
+}
+
+async fn agent_activity(State(app): State<Arc<App>>) -> impl IntoResponse {
+    ([(header::CACHE_CONTROL, "no-store")], Json(app.agent.activity()))
 }
 
 async fn agent_state(State(app): State<Arc<App>>) -> Json<AgentState> {

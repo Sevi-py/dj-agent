@@ -14,30 +14,54 @@ Only the designer gets audio. The server converts the entire outgoing and incomi
 
 | Tool | Arguments | Behavior |
 | --- | --- | --- |
-| `search_library` | Optional `query`, `genre`, BPM and energy min/max, `camelot`, `offset`, `limit` | Ranked metadata page, six by default, ten at most |
+| `search_library` | Optional `query`, `genre`, BPM and energy min/max, `match_bpm`, `stems`, `camelot`, `offset`, `limit` | Ranked metadata page, six by default, ten at most |
 | `get_songs` | `track_ids` | Metadata for one to ten IDs |
 | `start_set` | `track_id`, optional `volume` | Load and play an opener when the user asks for a set |
 | `load_song` | `track_id`, optional `deck` and `volume` | Cue a song without starting playback |
 | `set_channel_volume` | `deck`, `volume` | Adjust a channel fader during setup |
-| `plan_transition` | `track_id`, optional `request` | Ask a fresh designer for a complete proposal for the next open slot |
+| `check_timing` | None | Live song positions, remaining time, current cue and planning budget |
+| `seek_song` | Optional `deck`, either `to_seconds` or `by_seconds` | Move the playhead to an absolute file position or by an offset |
+| `skip_to_transition` | Optional `seconds_before`, `repeat`, `off` | Preview an approved mix once or every time |
+| `plan_transition` | `track_id`, optional `request`, `mode` and `opener_track_id` | Ask a fresh designer for a complete proposal for the next open slot |
 | `approve_transition` | `id` | Decode, revalidate and arm the first proposal |
 | `discard_transition` | `id` | Remove an unstarted transition and its dependents |
 | `sleep` | `seconds` | End the turn for 5–300 seconds, interruptible by chat or deck changes |
 
 The three setup tools are available to the resident DJ only during a user request while the decks are idle. Manual input cancels a pending start. The DJ can start playback once per message. A cued song starts from its current position and keeps its nonzero channel level. Otherwise the opening level defaults to 1. An explicit opening level can range from 0.1 to 1. Cueing and fader adjustments also accept 0. The master level stays unchanged.
 
-Once playback starts, every handoff goes through the proposal and approval workflow.
+Once playback starts, every handoff goes through the proposal and approval workflow. A new assignment on a live deck reserves 45–100 seconds of lead time, depending on how much music remains. A specialist submitting against a live playhead must still leave at least 12 seconds for review and loading. A sleep requested alongside planning cannot delay review.
+
+On a user turn, the DJ can skip through a song directly. A seek cannot cross a planned cue, interfere with scheduled actions or move a running mix. Asking to preview every mix sets `skip_to_transition` with `repeat: true`. The engine jumps ahead only after approval and accounts for tempo. The default lead is five seconds. A manual deck change, turning Continuous off or asking to stop skipping clears the setting.
 
 Slot one starts from the playing song. Slot two starts from the incoming song and stays a proposal until the first handoff finishes. The resident DJ then gets a fresh snapshot to review the second proposal. The server checks identities, the playhead and the complete plan again under the engine lock after decoding. A stale plan never starts partway through.
 
 Manual controls interrupt planning, with three seconds of quiet time for slider gestures. Chat interrupts immediately. Turning continuous mode off drops future work and lets an audible handoff finish. Chat remains available. With a full queue or stopped playback there is no background polling of the model.
 
-## Transition designer tools
+## Choosing a performance
 
-- `preview_alignment({start_seconds, cue_seconds})` returns the nearest outgoing and incoming grid positions, the speed adjustment and whether automatic matching is possible. It previews one pair at a time.
-- `submit_transition({idea, plan})` performs the same alignment automatically. Use a short description and a [complete plan](PERFORMANCE.md). The designer can supply `start_seconds` in the outgoing file or an absolute `start_beat`. Each move uses beats relative to that start. Neither tool can change a deck.
+For a duet or vocal edit, search with `stems: true` to find songs with separated parts. Set `match_bpm` to the playing song's effective tempo to find partners within the engine's matching range, including half and double time. A request can combine these filters with other metadata.
+
+| Mode | Length in beats | Use |
+| --- | --- | --- |
+| `transition` (default) | 4–128 | Hand off between songs |
+| `performance` | 4–1,024 | Build a live edit, breakdown, call and response or other two-song arrangement |
+| `mashup` | 64–1,024 | Sustain a beatmatched combination across most of a song |
+
+For a requested mashup or live edit on idle decks the DJ can send both track IDs in one assignment. `opener_track_id` selects the opener. The specialist has time to listen before either playhead starts. The server validates both decoded tracks off the live decks and installs them together after approval.
+
+A mashup must layer both decks for at least 60% of the score and cover half of one song together. The engine estimates overlap from the controls, so the designer still needs to listen for rests, vocal clashes and musical fit. Every mode ends with the incoming track playing alone. A running score occupies both decks and one planning slot. The next proposal can be prepared during playback.
+
+## Performance designer tools
+
+- `check_timing()` provides the same live clock the resident DJ uses.
+- `preview_alignment({start_seconds, cue_seconds})` returns the nearest outgoing and incoming grid positions, the speed adjustment and whether automatic matching is possible. It previews one pair at a time. A compact `window` reports how many beats fit without a loop and the overlap needed for a mashup. The assignment includes an initial window at the earliest suggested start with a cue near zero.
+- `submit_transition({idea, plan})` performs the same alignment automatically. Use a short description and a [complete plan](PERFORMANCE.md). The designer can supply `start_seconds` in the outgoing file or an absolute `start_beat`. Each move uses beats relative to that start. The model writes compact rows such as `[0,"b","volume",0.8,8]` for an eight-beat ramp. The engine validates the expanded commands. The specialist cannot change a deck.
 
 The engine owns beat matching and live timing. It adjusts the incoming speed by up to 8% including half/double time. For larger gaps it holds the cue until the first positive volume move and checks for excessive overlap. During a loop, the move clock continues independently of the repeating playhead.
+
+## Work log
+
+Open the work log from the chat header to inspect recent calls, public summaries, results, errors and durations. Select a specialist to read its assignment from the DJ and inspect its calls. The log holds up to 160 recent entries in memory, evicting whole specialist groups. The server omits individual payloads larger than 20,000 bytes. It stores no audio requests, private reasoning or encrypted reasoning details. The chat stream carries just the count and revision. Details load on demand and stay out of subsequent model prompts.
 
 ## Limits
 

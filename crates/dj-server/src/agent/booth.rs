@@ -5,7 +5,7 @@ use dj_core::protocol::{DeckId, DeckState};
 use dj_core::Engine;
 use serde_json::{json, Value};
 
-use super::{clip, songs, Inner, Planned};
+use super::{clip, songs, turn, Inner, Planned};
 use crate::app::App;
 
 const MAX_RAMPS: usize = 8;
@@ -18,6 +18,7 @@ pub struct DeckFacts {
     pub jumping: bool,
     pub loading: bool,
     pub beat: f64,
+    pub time_to_plan: bool,
 }
 
 pub struct Facts {
@@ -38,6 +39,7 @@ impl Facts {
                     playing: d.playing,
                     jumping: d.is_jumping(),
                     loading: d.loading,
+                    time_to_plan: (d.secs(d.frames()) - d.secs(d.pos)) / d.base_rate() > turn::LEAD_SECONDS,
                     beat: if d.has_track() { d.beat() } else { 0.0 },
                 }
             }),
@@ -65,6 +67,8 @@ impl Planned {
         };
         json!({
             "id": self.id,
+            "mode": self.mode,
+            "opening": self.opening,
             "from": self.source_title,
             "to": self.title,
             "idea": self.idea,
@@ -155,7 +159,43 @@ pub fn view(app: &App, shown: Option<&mut Vec<u64>>) -> Value {
         "scheduled_total": s.scheduled.len(),
         "user_loaded_track_id": user_load.map(|(_, id)| id),
         "transitions": transitions,
+        "skip_to_transition": i.skip,
     });
     tidy(&mut v);
     v
+}
+
+/// A fresh, small clock for both roles. No library or per-beat arrays.
+pub fn timing(app: &App) -> Value {
+    let (state, elapsed) = {
+        let engine = app.engine.lock();
+        (engine.peek(), engine.performance_elapsed())
+    };
+    let i = app.agent.inner.lock();
+    let clock = |d: &DeckState| {
+        let left = (d.duration - d.position).max(0.0) / (1.0 + d.tempo as f64 / 100.0).max(0.01);
+        json!({
+            "playing": d.playing, "position_seconds": d.position, "beat": d.beat,
+            "effective_bpm": d.bpm, "duration_seconds": d.duration, "seconds_left": left,
+            "seconds_to_request_new_plan": (left - turn::LEAD_SECONDS).max(0.0),
+            "has_planning_time": left > turn::LEAD_SECONDS,
+        })
+    };
+    let next = i.queue.first().map(|p| {
+        let d = &state.decks[p.from.index()];
+        let sec = 60.0 / d.bpm.max(1.0);
+        let until = (p.plan.start_beat - d.beat) * sec;
+        json!({
+            "id":p.id, "armed":p.armed, "running":elapsed.is_some(),
+            "starts_in_seconds":if elapsed.is_some() { 0.0 } else { until },
+            "score_seconds_left":(p.plan.length_beats - elapsed.unwrap_or(0.0)).max(0.0) * sec,
+        })
+    });
+    let mut time = json!({
+        "a":clock(&state.decks[0]), "b":clock(&state.decks[1]), "next":next,
+        "new_plan_lead_seconds": turn::LEAD_SECONDS,
+        "minimum_review_seconds": turn::MIN_LEAD_SECONDS,
+    });
+    tidy(&mut time);
+    time
 }

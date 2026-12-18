@@ -1,5 +1,5 @@
-import { AlertTriangle, ArrowDown, ArrowUp, ChevronDown, Infinity as InfinityIcon, Loader2, RotateCcw, WifiOff, X } from 'lucide-react'
-import { lazy, memo, Suspense, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { AlertTriangle, ArrowDown, ArrowUp, ChevronDown, Infinity as InfinityIcon, ListTree, Loader2, RotateCcw, WifiOff, X } from 'lucide-react'
+import { lazy, memo, Suspense, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
 import { Button } from '@/components/ui/button'
 import { Tooltip } from '@/components/ui/tooltip'
 import {
@@ -21,13 +21,17 @@ import { cn } from '@/lib/utils'
 
 // Keep the deck controls independent of the Markdown parser on first load.
 const ReplyMarkdown = lazy(() => import('./reply-markdown').then(({ ReplyMarkdown }) => ({ default: ReplyMarkdown })))
+// Nothing of the work log is loaded, fetched or rendered until it is opened.
+const AgentInspector = lazy(() => import('./agent-inspector').then(({ AgentInspector }) => ({ default: AgentInspector })))
+
+const INSPECTOR_ID = 'agent-work-log'
 
 type Link = 'ready' | 'offline' | 'connecting' | 'unsupported' | 'unconfigured'
 
 const SUGGESTIONS = [
   'Start a warm, groovy house set',
   'Surprise me with a wild transition',
-  'Build the energy slowly, then drop hard',
+  'Mash up two tracks for most of a song',
 ]
 
 /** Whether the AI DJ can take requests right now, and if not, why. */
@@ -53,19 +57,40 @@ function useLink(): Link {
 
 export function AgentChat() {
   const link = useLink()
+  const [inspecting, setInspecting] = useState(false)
+  const inspect = useRef<HTMLButtonElement>(null)
+  const closeInspector = () => {
+    setInspecting(false)
+    inspect.current?.focus()
+  }
   return (
     <>
-      <StatusBar link={link} />
-      <LinkNotice link={link} />
-      <Queue stale={link !== 'ready'} />
-      <Conversation link={link} />
+      <StatusBar link={link} inspecting={inspecting} onInspect={() => setInspecting((v) => !v)} inspectRef={inspect} />
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        {/* Stays mounted under the work log, so the conversation keeps its place. */}
+        <div inert={inspecting} className="flex min-h-0 flex-1 flex-col">
+          <LinkNotice link={link} />
+          <Queue stale={link !== 'ready'} />
+          <Conversation link={link} />
+        </div>
+        {inspecting && (
+          <Suspense fallback={null}>
+            <AgentInspector id={INSPECTOR_ID} onClose={closeInspector} />
+          </Suspense>
+        )}
+      </div>
       <Problem />
       <Composer link={link} />
     </>
   )
 }
 
-function StatusBar({ link }: { link: Link }) {
+function StatusBar({ link, inspecting, onInspect, inspectRef }: {
+  link: Link
+  inspecting: boolean
+  onInspect: () => void
+  inspectRef: RefObject<HTMLButtonElement | null>
+}) {
   const status = useAgent((s) => s.agent?.status ?? '')
   const enabled = useAgent((s) => s.enabling ?? s.agent?.enabled ?? false)
   const busy = useAgent((s) => s.enabling !== null)
@@ -80,7 +105,7 @@ function StatusBar({ link }: { link: Link }) {
     unconfigured: 'Not set up',
   }[link]
   return (
-    <div className="flex shrink-0 items-center gap-3 border-b border-line px-3 py-2">
+    <div className="flex shrink-0 items-center gap-2 border-b border-line px-3 py-2">
       <div role="status" className="flex min-w-0 flex-1 items-center gap-2 text-xs font-medium text-fg" title={text}>
         <span
           className={cn(
@@ -94,6 +119,22 @@ function StatusBar({ link }: { link: Link }) {
         />
         <span className="truncate">{text}</span>
       </div>
+      <Tooltip content="Work log: tool calls, thinking notes and specialists" side="bottom">
+        <button
+          ref={inspectRef}
+          type="button"
+          aria-label="Work log"
+          aria-expanded={inspecting}
+          aria-controls={inspecting ? INSPECTOR_ID : undefined}
+          onClick={onInspect}
+          className={cn(
+            'no-select flex size-6 shrink-0 items-center justify-center rounded-md text-muted hover:bg-raised hover:text-fg max-md:size-9',
+            inspecting && 'bg-raised text-master hover:text-master',
+          )}
+        >
+          <ListTree className="size-3.5" />
+        </button>
+      </Tooltip>
       <Tooltip content="Keeps choosing songs and mixing them until you turn it off" side="bottom">
         <button
           type="button"
@@ -123,11 +164,14 @@ function StatusBar({ link }: { link: Link }) {
 const NO_QUEUE: AgentTransition[] = []
 
 /** `start_beat` counts on the grid of the song that is playing when the transition begins. */
-function useCountdown(start: number | undefined): string | null {
+function useCountdown(first: AgentTransition | undefined): string | null {
   const beats = useEngine((s) => {
     const playing = s.state?.decks.filter((d) => d.playing) ?? []
-    return start === undefined || playing.length !== 1 ? null : Math.max(0, Math.ceil(start - playing[0].beat))
+    if (!first?.armed || !playing.length) return null
+    if (playing.length === 2) return 0
+    return Math.max(0, Math.ceil(first.start_beat - playing[0].beat))
   })
+  if (first && !first.armed) return 'Proposed'
   if (beats === null) return null
   return beats === 0 ? 'Now' : `In ${beats} ${beats === 1 ? 'beat' : 'beats'}`
 }
@@ -135,24 +179,31 @@ function useCountdown(start: number | undefined): string | null {
 function Queue({ stale }: { stale: boolean }) {
   const queue = useAgent((s) => s.agent?.queue ?? NO_QUEUE)
   const [open, setOpen] = useState(true)
-  const countdown = useCountdown(queue[0]?.start_beat)
+  const countdown = useCountdown(queue[0])
   if (queue.length === 0) return null
   return (
-    <section aria-label="Planned transitions" className={cn('flex max-h-[35%] shrink-0 flex-col border-b border-line bg-black/20', stale && 'opacity-50')}>
+    <section aria-label="DJ plans" className={cn('flex max-h-[35%] shrink-0 flex-col border-b border-line bg-black/20', stale && 'opacity-50')}>
       <button
         type="button"
         aria-expanded={open}
         onClick={() => setOpen(!open)}
         className="flex items-center justify-between px-3 py-2 text-[11px] font-semibold text-muted hover:text-fg focus-visible:-outline-offset-2"
       >
-        Up next
+        {countdown === 'Now' ? 'In the mix' : 'Up next'}
         <ChevronDown className={cn('size-3.5 transition-transform', !open && '-rotate-90')} />
       </button>
       <ol className="scrollbar-thin min-h-0 space-y-2.5 overflow-y-auto px-3 pb-2.5">
         {queue.slice(0, 2).map((t, i) => (
           <li key={`${t.start_beat}:${t.title}`} className="text-xs leading-relaxed">
+            {t.mode && t.mode !== 'transition' && (
+              <p className="text-[11px] font-medium text-master">
+                {t.mode === 'mashup' ? 'Mashup' : 'Live edit'} · {t.length_beats} beats
+              </p>
+            )}
             <div className="flex items-baseline gap-2">
-              <span className={cn('min-w-0 flex-1 font-semibold text-fg [overflow-wrap:anywhere]', !open && 'truncate')}>{t.title}</span>
+              <span className={cn('min-w-0 flex-1 font-semibold text-fg [overflow-wrap:anywhere]', !open && 'truncate')}>
+                {t.mode === 'mashup' ? `${t.source_title} × ${t.title}` : t.title}
+              </span>
               <span className={cn('shrink-0 text-[11px] text-muted tabular', i === 0 && 'text-master')}>{i === 0 ? (countdown ?? 'Next') : 'Then'}</span>
             </div>
             {open && <p className="text-muted [overflow-wrap:anywhere]">{t.idea}</p>}
@@ -425,7 +476,7 @@ function Composer({ link }: { link: Link }) {
           enterKeyHint="send"
           aria-label="Message the AI DJ"
           aria-keyshortcuts="T"
-          placeholder={!ready ? 'Write a message…' : activity === 'idle' ? 'Ask for a mood, song or transition…' : 'Steer the set…'}
+          placeholder={!ready ? 'Write a message…' : activity === 'idle' ? 'Ask for a song, set or mashup…' : 'Steer the set…'}
           className="scrollbar-thin field-sizing-content max-h-32 min-h-8 min-w-0 flex-1 resize-none bg-transparent px-1.5 py-1.5 text-[13px] leading-5 text-fg outline-none placeholder:text-muted max-md:min-h-9 max-md:text-base"
         />
         <Button

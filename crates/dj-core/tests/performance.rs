@@ -1,4 +1,4 @@
-//! Planned transitions, rendered offline from synthetic tracks.
+//! Planned transitions and mashups, rendered offline from synthetic tracks.
 
 use std::f64::consts::TAU;
 use std::sync::Arc;
@@ -13,9 +13,13 @@ use DeckId::{A, B};
 const SR: u32 = 48_000;
 
 fn pcm(seconds: f64, f: impl Fn(f64) -> f32) -> PcmBuffer {
-    let n = (seconds * SR as f64) as usize;
-    let samples = (0..n).flat_map(|i| [f(i as f64 / SR as f64); 2]).collect();
-    PcmBuffer::from_decoded(&DecodedAudio { sample_rate: SR, samples, title: None, artist: None })
+    pcm_at(SR, seconds, f)
+}
+
+fn pcm_at(sample_rate: u32, seconds: f64, f: impl Fn(f64) -> f32) -> PcmBuffer {
+    let n = (seconds * sample_rate as f64) as usize;
+    let samples = (0..n).flat_map(|i| [f(i as f64 / sample_rate as f64); 2]).collect();
+    PcmBuffer::from_decoded(&DecodedAudio { sample_rate, samples, title: None, artist: None })
 }
 
 fn track(id: &str, bpm: f64, beat_offset: f64) -> DeckTrack {
@@ -50,7 +54,7 @@ fn booth(in_bpm: f64, in_offset: f64) -> Engine {
 
 fn run(e: &mut Engine, seconds: f64) -> Vec<f32> {
     let mut out = Vec::new();
-    let mut buf = vec![[0.0f32; 2]; 480];
+    let mut buf = vec![[0.0f32; 2]; e.sample_rate() as usize / 100];
     for _ in 0..(seconds * 100.0).round() as usize {
         e.render(&mut buf);
         out.extend(buf.iter().map(|f| f[0]));
@@ -270,7 +274,7 @@ fn validation_rejects_bad_plans() {
     check(&|p| p.start_beat = 190.0, "outgoing track ends");
     check(&|p| p.length_beats = 2.0, "length_beats");
     check(&|p| p.length_beats = 16.5, "length_beats");
-    check(&|p| p.length_beats = 256.0, "length_beats");
+    check(&|p| p.length_beats = 1025.0, "4 to 1024");
     check(&|p| p.cue_seconds = -1.0, "cue_seconds");
     check(&|p| p.cue_seconds = 99.0, "after the handoff");
     check(&|p| p.cue_seconds = 101.0, "inside the incoming track");
@@ -577,6 +581,231 @@ fn echo_tail_rings_past_the_handoff() {
     let crossings = tail.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count();
     assert!(tail.iter().fold(0.0f32, |m, x| m.max(x.abs())) > 0.05);
     assert!((99..=101).contains(&crossings), "pitch of the tail: {} Hz", crossings * 2);
+}
+
+/// Multi-minute tests render at a low rate to stay small and quick.
+const LOW_SR: u32 = 8_000;
+const OUT_STEMS: [f32; 3] = [0.02, 0.04, 0.08];
+const IN_STEMS: [f32; 3] = [0.03, 0.06, 0.10];
+
+/// Four-minute songs whose stems are constant levels, so the output tells which ones play.
+fn long_song(levels: [f32; 3]) -> (Arc<TrackBuffers>, Option<Arc<StemBuffers>>) {
+    let flat = |level: f32| pcm_at(LOW_SR, 240.0, move |_| level);
+    let main = flat(levels.iter().sum());
+    let stems = StemBuffers { stems: levels.map(flat), gain: 1.0 };
+    (Arc::new(TrackBuffers { sample_rate: LOW_SR, main }), Some(Arc::new(stems)))
+}
+
+fn long_track(id: &str, bpm: f64, beat_offset: f64) -> DeckTrack {
+    DeckTrack { duration: 240.0, ..track(id, bpm, beat_offset) }
+}
+
+/// Deck A ("out", 120 BPM, 480 beats) playing at beat 1, deck B empty.
+fn long_booth() -> Engine {
+    let mut e = Engine::new(LOW_SR);
+    let (audio, stems) = long_song(OUT_STEMS);
+    e.install_track(A, long_track("out", 120.0, 0.0), audio, stems);
+    ok(&mut e, Command::Play { deck: A });
+    run(&mut e, 0.5);
+    e
+}
+
+/// 320 beats from beat 16: incoming vocals over the outgoing beat, the other way round,
+/// back again, then the handoff.
+fn mashup() -> Plan {
+    let stems = |at: f64, deck: DeckId, [vocals, drums, inst]: [f32; 3]| {
+        [
+            set(at, Param::StemVocals { deck }, vocals),
+            set(at, Param::StemDrums { deck }, drums),
+            set(at, Param::StemInst { deck }, inst),
+        ]
+    };
+    let mut moves = vec![ramp(0.0, Param::Volume { deck: B }, 1.0, 16.0)];
+    moves.extend(stems(0.0, B, [1.0, 0.0, 0.0]));
+    moves.extend(stems(16.0, A, [0.0, 1.0, 1.0]));
+    moves.extend(stems(128.0, A, [1.0, 0.0, 0.0]));
+    moves.extend(stems(128.0, B, [0.0, 1.0, 1.0]));
+    moves.extend(stems(256.0, A, [0.0, 1.0, 0.0]));
+    moves.extend(stems(256.0, B, [1.0, 0.0, 1.0]));
+    moves.push(set(304.0, Param::StemDrums { deck: B }, 1.0));
+    moves.push(ramp(304.0, Param::Volume { deck: A }, 0.0, 16.0));
+    Plan { start_beat: 16.0, cue_seconds: 0.2, length_beats: 320.0, moves }
+}
+
+#[test]
+fn a_long_mashup_trades_stems_and_hands_over() {
+    let mut e = long_booth();
+    let incoming = long_track("in", 126.0, 0.2);
+    e.validate_mashup(A, "out", &incoming, true, &mashup()).unwrap();
+    let (audio, stems) = long_song(IN_STEMS);
+    e.install_performance(A, "out", incoming, audio, stems, mashup()).unwrap();
+
+    // Beat of the score, and what is heard there: outgoing plus incoming stems.
+    let [av, ad, ai] = OUT_STEMS;
+    let [bv, bd, bi] = IN_STEMS;
+    for (beat, level) in [
+        (-4.0, av + ad + ai),
+        (64.0, ad + ai + bv),
+        (124.0, ad + ai + bv),
+        (132.0, av + bd + bi),
+        (252.0, av + bd + bi),
+        (296.0, ad + bv + bi),
+    ] {
+        let seconds = (16.0 + beat - e.deck(A).beat()) * 0.5;
+        let out = run(&mut e, seconds);
+        let heard = out[out.len() - 1];
+        assert!((heard - 0.9 * level).abs() < 2e-3, "beat {beat}: {heard} instead of {}", 0.9 * level);
+        assert!(e.performance_active() && e.deck(A).playing);
+        if beat > 0.0 {
+            // Beat 0 of the incoming song fell on beat 16, and nothing has drifted since.
+            let drift = e.deck(B).beat() - (e.deck(A).beat() - 16.0);
+            assert!(drift.abs() < 2e-3, "{drift} beats apart at beat {beat}");
+        }
+    }
+
+    run(&mut e, 13.0); // two beats past the end
+    let s = e.peek();
+    assert!(!e.performance_active() && !s.decks[0].playing && s.decks[1].playing);
+    assert_eq!(s.master_deck, Some(B));
+    assert!(s.ramps.is_empty(), "the incoming channel was already neutral");
+    assert_eq!((s.decks[0].volume, s.decks[0].stems.vocals, s.decks[0].stems.inst), (1.0, 1.0, 1.0));
+    let out = run(&mut e, 1.0);
+    let solo = 0.9 * (bv + bd + bi);
+    assert!(out.iter().all(|x| (x - solo).abs() < 2e-3), "the incoming song plays on alone, in full");
+}
+
+#[test]
+fn mashups_need_a_long_real_overlap() {
+    let e = long_booth();
+    let same = long_track("in", 126.0, 0.2);
+    // Every plan here is a valid transition unless `incoming` can't be matched.
+    let check = |incoming: &DeckTrack, plan: &Plan, expected: &str| {
+        match e.validate_mashup(A, "out", incoming, true, plan) {
+            Err(m) if !expected.is_empty() => assert!(m.contains(expected), "expected '{expected}', got '{m}'"),
+            r => assert!(expected.is_empty() && r.is_ok(), "expected '{expected}', got {r:?}"),
+        }
+        e.validate_performance(A, "out", incoming, true, plan).unwrap();
+    };
+    let with = |extra: Vec<Move>| {
+        let mut plan = mashup();
+        plan.moves.extend(extra);
+        plan
+    };
+    check(&same, &mashup(), "");
+    check(&long_track("in", 63.0, 0.2), &mashup(), ""); // half time, 504 outgoing beats long
+
+    // Token and brief overlaps.
+    check(&same, &blend(), "at least 64");
+    let mut late = mashup();
+    late.moves[0] = ramp(290.0, Param::Volume { deck: B }, 1.0, 8.0);
+    check(&same, &late, "60 %");
+    // Up, but not to be heard: fader, stems, EQ or filter.
+    let volume = Param::Volume { deck: B };
+    check(&same, &with(vec![set(16.0, volume, 0.1), set(310.0, volume, 1.0)]), "60 %");
+    let vocals = Param::StemVocals { deck: B };
+    let hidden = with(vec![set(0.0, vocals, 0.0), set(128.0, Param::StemDrums { deck: B }, 0.1), set(128.0, Param::StemInst { deck: B }, 0.1)]);
+    check(&same, &hidden, "60 %");
+    let eq = [Param::EqLow { deck: B }, Param::EqMid { deck: B }, Param::EqHigh { deck: B }];
+    let killed = eq.iter().flat_map(|p| [set(0.0, *p, -40.0), set(310.0, *p, 0.0)]).collect();
+    check(&same, &with(killed), "60 %");
+    let filter = Param::Filter { deck: A };
+    check(&same, &with(vec![set(0.0, filter, 1.0)]), "60 %");
+    // One band or a moderate filter still counts.
+    check(&same, &with(vec![set(0.0, eq[0], -40.0), set(0.0, eq[2], -40.0), set(0.0, filter, 0.4)]), "");
+
+    // Overlapping throughout, but only over a small part of both songs.
+    let mut short = mashup();
+    short.length_beats = 128.0;
+    short.moves.retain(|m| m.at < 128.0);
+    check(&same, &short, "half of the shorter song");
+    check(&DeckTrack { duration: 100.0, ..same.clone() }, &short, ""); // 210 beats
+    // A loop doesn't get through the outgoing song, and the incoming one is far longer.
+    let endless = DeckTrack { duration: 600.0, ..same.clone() };
+    check(&endless, &mashup(), "");
+    let looped = with(vec![mv(0.0, Command::SetLoop { deck: A, beats: 4.0 })]);
+    check(&endless, &looped, "half of the shorter song");
+    check(&same, &looped, ""); // it does cover most of this one
+
+    let distant = e.validate_mashup(A, "out", &long_track("in", 100.0, 0.2), true, &mashup());
+    assert!(distant.unwrap_err().contains("beatmatched"));
+    assert!(e.validate_mashup(A, "out", &same, false, &mashup()).unwrap_err().contains("stems"));
+    assert!(e.validate_mashup(A, "other", &same, true, &mashup()).is_err(), "the usual checks apply");
+
+    // The longest score there is. The loop keeps the outgoing song going.
+    let mut longest = looped;
+    longest.length_beats = 1024.0;
+    assert!(e.validate_performance(A, "out", &endless, true, &longest).is_ok());
+    longest.length_beats = 1025.0;
+    assert!(e.validate_performance(A, "out", &endless, true, &longest).is_err());
+}
+
+#[test]
+fn a_guarded_seek_keeps_the_armed_plan() {
+    let mut e = booth(150.0, 0.0);
+    ok(&mut e, Command::SetParam { param: Param::Tempo { deck: A }, value: 25.0 });
+    let mut plan = blend();
+    plan.start_beat = 80.0; // 40 s into the song
+    arm(&mut e, plan);
+
+    for (deck, id, seconds, expected) in [
+        (A, "other", 10.0, "no longer has"),
+        (B, "in", 10.0, "cued"),
+        (A, "out", 39.9, "starts at 40.0 s"),
+        (A, "out", 60.0, "starts at 40.0 s"),
+        (A, "out", 99.9, "position"),
+        (A, "out", -1.0, "position"),
+        (A, "out", f64::NAN, "position"),
+    ] {
+        assert!(e.seek_guarded(deck, id, seconds).unwrap_err().contains(expected), "{id} {seconds}");
+    }
+    // Five real seconds are 6.25 s of a song at +25 %.
+    e.seek_guarded(A, "out", 33.75).unwrap();
+    assert!(e.seek_guarded(A, "out", 20.0).unwrap_err().contains("jumping"));
+    run(&mut e, 4.9);
+    assert!(e.performance_active() && !e.deck(B).playing);
+    assert!(e.seek_guarded(A, "out", 20.0).unwrap_err().contains("about to start"));
+    run(&mut e, 0.2);
+    assert!(e.deck(B).playing, "the transition starts on time");
+    assert!(e.seek_guarded(A, "out", 20.0).unwrap_err().contains("running"));
+}
+
+#[test]
+fn a_guarded_seek_waits_for_fades_schedules_and_loops() {
+    let mut e = booth(120.0, 0.0);
+    e.seek_guarded(A, "out", 30.0).unwrap();
+    run(&mut e, 0.1);
+    e.seek_guarded(A, "out", 0.0).unwrap();
+    run(&mut e, 0.1);
+    assert!(e.deck(A).playing && e.deck(A).beat() < 1.0);
+
+    let fade = |param, seconds| Command::Ramp {
+        param,
+        to: 0.5,
+        duration: Duration::Seconds { value: seconds },
+        curve: Curve::Linear,
+    };
+    let later = Command::Schedule {
+        trigger: Trigger::DeckBeat { deck: A, beat: 60.0 },
+        command: Box::new(Command::Pause { deck: A }),
+        label: None,
+    };
+    for (command, undo, expected) in [
+        (fade(Param::Tempo { deck: A }, 2.0), Command::CancelRamps { param: None }, "tempo fade"),
+        (later, Command::Unschedule { id: None }, "scheduled"),
+        (Command::SetLoop { deck: A, beats: 4.0 }, Command::ExitLoop { deck: A }, "loop"),
+    ] {
+        ok(&mut e, command);
+        assert!(e.seek_guarded(A, "out", 30.0).unwrap_err().contains(expected), "{expected}");
+        ok(&mut e, undo);
+    }
+
+    ok(&mut e, fade(Param::Volume { deck: A }, 10.0));
+    let mut plan = blend();
+    plan.start_beat = 80.0;
+    arm(&mut e, plan);
+    assert!(e.seek_guarded(A, "out", 35.0).unwrap_err().contains("fade would still"));
+    e.seek_guarded(A, "out", 25.0).unwrap();
+    assert!(e.performance_active());
 }
 
 #[test]

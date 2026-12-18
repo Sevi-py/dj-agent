@@ -25,6 +25,7 @@ bun run lint
 - `src/lib/commands.ts` – `sendCommand(cmd, { source })`, the only way the UI controls the engine; an agent should call it with `source: 'agent'`
 - `src/lib/connection.ts` / `store.ts` – WebSocket with reconnect, live engine state (zustand)
 - `src/lib/agent.ts` – AI DJ chat: snapshots from the WebSocket, outgoing messages over `POST /api/agent`
+- `src/lib/agent-work.ts` – the AI DJ's work log (tool calls, thinking notes, specialists): fetched from `GET /api/agent/activity` only while the log is open, refreshed when a snapshot's `activity_version` changes
 - `src/lib/live.ts` / `frame.ts` – playhead interpolation and the shared animation loop
 - `src/lib/mock/` – mock engine
 - `src/components/{waveform,deck,mixer,library,agent,layout,controls,ui}`

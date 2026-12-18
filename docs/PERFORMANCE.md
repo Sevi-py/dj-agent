@@ -1,7 +1,7 @@
 # Planned transitions
 
-A plan is a short, timed choreography for one transition. The planner decides what
-happens on which beat. The engine does the timing, the beatmatching and the handoff.
+A plan is a timed choreography for one transition, from a quick cut to a [mashup](#mashups)
+of several minutes. The planner decides what happens on which beat. The engine does the timing, the beatmatching and the handoff.
 This page lists every rule a plan has to meet. Types are in `dj_core::performance`.
 
 ```text
@@ -12,7 +12,7 @@ Plan { start_beat, cue_seconds, length_beats, moves: [Move { at, command }] }
 | --- | --- | --- |
 | `start_beat` | Absolute beat of the **outgoing** deck where the plan starts | A whole beat, at least 0.25 beats ahead of the playhead when checked and again when armed. Fractions are rejected. Use a multiple of 4 to start on a bar, and leave time for the song to load |
 | `cue_seconds` | Where the **incoming** song starts | Inside the song. Snapped to the nearest beat of its beatgrid that lies in the file |
-| `length_beats` | Beats until the handoff | A whole number, 4 to 128. 16 or 32 suits most blends |
+| `length_beats` | Beats until the handoff | A whole number, 4 to 1024. 16 or 32 suits most blends, a mashup takes 64 or more |
 | `moves` | What happens in between | 1 to 64 moves |
 | `at` | Beats since the start of the plan | 0 to `length_beats`. Fractions are fine |
 
@@ -90,6 +90,25 @@ beatmatching, loops, cues, keylock, the crossfader and the other channel stay as
 
 It works as a timed move and as an ordinary command. Mind the volume: on the incoming deck it
 opens the channel fully, on the outgoing deck it brings a faded channel back.
+
+## Mashups
+
+A mashup is a long plan in which both songs play together, trading stems or EQ bands before the
+final handoff. The format, moves and rules are the same. `validate_mashup` checks these on top:
+
+- `length_beats` is at least 64.
+- The songs can be beatmatched, so within 8 % (half and double time count).
+- Both decks contribute at the same time for at least 60 % of the score.
+- The overlap covers at least half of one of the songs, counted over its whole length. Without
+  loops that means half of the shorter one, so start early in both songs. Repeats of an outgoing
+  loop add nothing to the outgoing song, but the incoming one keeps moving.
+
+A deck contributes while volume times its loudest stem, lowered by its trim and its least cut EQ
+band, is at least 0.2 and its filter is within -0.9 to 0.9. Echo tails don't count. The check can't
+hear whether a stem is silent at that point in the song.
+
+The 64 moves have to last for the whole score. Both songs need music left for it: the outgoing one
+until the handoff, the incoming one 16 beats longer.
 
 ## Examples
 
@@ -178,6 +197,8 @@ beat 8, when its volume is raised:
 
 1. `validate_performance(from, source_id, incoming, has_stems, plan)` before loading. `source_id`
    must be the track playing on `from`, and `has_stems` says whether the incoming song has stems.
+   For a mashup call `validate_mashup` instead. It takes the same arguments and includes every check of
+   `validate_performance`. The steps below treat the plan like any other and don't repeat the mashup rules.
 2. Decode the song, and its stems if the plan uses them.
 3. `install_performance(from, source_id, track, audio, stems, plan)` repeats every check against the
    decoded audio and the current decks, then loads the other deck and arms the plan in one step. If it

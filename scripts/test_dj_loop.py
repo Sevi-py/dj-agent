@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def synthesize(root, seconds=48):
+def synthesize(root, seconds=105):
     library = root / "library"
     library.mkdir(exist_ok=True)
     for i, (title, freq, bpm) in enumerate([("Orbit", 220, 120), ("Neon", 330, 122), ("Tides", 440, 118)]):
@@ -100,7 +100,7 @@ def design(context):
     move(4, "ramp", param={"kind": "volume", "deck": source}, to=0,
          duration={"unit": "beats", "value": 2})
     return {"idea": "Loop roll" if source == "a" else "Echo throw",
-            "plan": {"start_seconds": 13.08, "cue_seconds": 0.1, "length_beats": 6,
+            "plan": {"start_beat": context["earliest_start_beat"] + 4, "cue_seconds": 0.1, "length_beats": 6,
                      "moves": sorted(moves, key=lambda x: x["at"])}}
 
 
@@ -114,9 +114,12 @@ class Router(BaseHTTPRequestHandler):
         tools = {t["function"]["name"] for t in payload["tools"]}
         messages = payload["messages"]
         if "submit_transition" in tools:
-            assert tools == {"submit_transition", "preview_alignment"}
+            assert tools == {"submit_transition", "preview_alignment", "check_timing"}
             task = json.loads(messages[1]["content"])
             assert "shortlist" not in task and "seconds_left" in task["now"]["decks"]["a"]
+            assert task["earliest_start_beat"] >= 88
+            assert task["timing"]["new_plan_lead_seconds"] >= 45
+            assert task["window"]["matched"] and task["mode"] == "transition"
             clips = [p["input_audio"] for p in messages[-1]["content"] if p["type"] == "input_audio"]
             assert len(clips) == (2 if task["playing_now"] else 3)
             for clip in clips:
@@ -130,8 +133,11 @@ class Router(BaseHTTPRequestHandler):
         now = current["now"]
         if not any(d["playing"] for d in now["decks"].values()):
             assert "start_set" in tools and current["reply_to_user"]
-            assert any(m["content"] == "make a nice house set" for m in messages)
+            assert any(m["content"] == "make a nice house set and skip to 5 seconds before each transition" for m in messages)
             return "start_set", {"track_id": self.server.tracks["Orbit"]["id"], "volume": 0.85}
+        if not now["skip_to_transition"]:
+            assert "skip_to_transition" in tools
+            return "skip_to_transition", {"seconds_before": 5, "repeat": True, "summary": "Preview every mix."}
         queue = now["transitions"]
         if queue and queue[0]["status"] == "proposed":
             self.server.approved.append(queue[0]["to"])
@@ -173,7 +179,7 @@ def smoke():
             router.tracks = {t["title"]: t for t in api("tracks")}
             assert router.tracks["Orbit"]["genre"] == "House"
             assert all(d["track"] is None for d in api("state")["decks"])
-            api("agent", {"message": "make a nice house set"})
+            api("agent", {"message": "make a nice house set and skip to 5 seconds before each transition"})
             wait(lambda: api("state")["decks"][0]["playing"])
             opener = api("state")["decks"][0]
             assert opener["track"]["title"] == "Orbit" and abs(opener["volume"] - 0.85) < 0.001
@@ -193,7 +199,16 @@ def smoke():
                     assert abs(a["bpm"] - b["bpm"]) < 0.1
                 if a["track"]["title"] == "Tides" and a["playing"] and not b["playing"]:
                     assert saw_loop and saw_two and router.plans == router.approved == ["Neon", "Tides"]
-                    print("Passed chat-only startup, two streamed approvals, lookahead, a beatmatched loop and two handoffs.")
+                    log = api("agent/activity")
+                    designers = [e for e in log if e["kind"] == "specialist"]
+                    assert len(designers) == 2 and all(e["brief"] == "Use a loop" for e in designers)
+                    assert all(any(e["parent_id"] == d["id"] and e["name"] == "submit_transition"
+                                   for e in log) for d in designers)
+                    approvals = [e for e in log if e["name"] == "approve_transition"]
+                    assert len(approvals) == 2 and all(e["output"]["skip"]["skipped"] for e in approvals)
+                    assert all(e["output"]["starts_in_seconds"] == 5 for e in approvals)
+                    assert "input_audio" not in json.dumps(log)
+                    print("Passed startup, work log, lookahead, repeated 5s previews, beatmatched loop and two handoffs.")
                     break
                 time.sleep(0.1)
             else:

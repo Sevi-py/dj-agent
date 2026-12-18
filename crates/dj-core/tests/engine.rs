@@ -254,6 +254,28 @@ fn cue_returns_and_stops() {
 }
 
 #[test]
+fn reaching_eof_during_a_fade_preserves_cue_and_jump() {
+    let mut e = Engine::new(SR);
+    load(&mut e, A, 120.0, 0.25, sine(100.0));
+    for action in [Command::Cue { deck: A }, Command::Seek { deck: A, position: 5.0 }] {
+        ok(&mut e, Command::Seek { deck: A, position: 119.989 });
+        ok(&mut e, Command::Play { deck: A });
+        run(&mut e, 0.01); // One millisecond left, shorter than the fade.
+        let cue = matches!(action, Command::Cue { .. });
+        ok(&mut e, action);
+        run(&mut e, 0.01);
+        let d = e.deck(A);
+        if cue {
+            assert!(!d.playing);
+            assert_eq!(d.pos, d.cue);
+        } else {
+            assert!(d.playing);
+            assert!((5.0..5.01).contains(&(d.pos / SR as f64)));
+        }
+    }
+}
+
+#[test]
 fn killing_all_stems_silences_the_deck() {
     let mut e = Engine::new(SR);
     load(&mut e, A, 120.0, 0.0, sine(220.0));

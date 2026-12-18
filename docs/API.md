@@ -10,6 +10,7 @@ Types live in `crates/dj-core/src/protocol.rs` + `library.rs` and are mirrored i
 | --- | --- | --- |
 | GET | `/api/health` | `{ ok: true }` |
 | GET | `/api/agent` | Chat, queue, status, enabled, configured and error |
+| GET | `/api/agent/activity` | Recent public summaries and tool calls in chronological order. Child calls link to their specialist with `parent_id`. Agent snapshots expose `activity_version` and `activity_count` |
 | POST | `/api/agent` | `{"message":"…"}` or `{"enabled":true}` → updated agent snapshot |
 | GET | `/api/state` | `EngineState` |
 | POST | `/api/command` | `Command` → `CommandResult` |

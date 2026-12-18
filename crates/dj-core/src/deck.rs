@@ -533,7 +533,8 @@ impl Deck {
                     }
                     if self.pos >= frames_total - 1.0 {
                         self.pos = (frames_total - 1.0).max(0.0);
-                        self.pending = Some(Pending::Pause);
+                        // A cue or jump may still be fading out when we reach EOF.
+                        self.pending.get_or_insert(Pending::Pause);
                         self.declick_target = 0.0;
                     }
                     if self.pos < 0.0 {

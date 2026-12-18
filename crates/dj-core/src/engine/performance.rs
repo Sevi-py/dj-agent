@@ -17,6 +17,10 @@ use crate::protocol::{Command, Curve, DeckId, DeckTrack, Param};
 const MAX_LATE: f64 = 0.1;
 /// Beats over which the incoming channel settles to neutral after the handoff.
 const SETTLE_BEATS: f64 = 4.0;
+/// Seconds of listening time a guarded seek keeps clear of an armed start.
+const SEEK_LEAD_SECONDS: f64 = 0.5;
+/// Seconds of the song a guarded seek leaves at the end.
+const SEEK_TAIL_SECONDS: f64 = 1.0;
 
 pub(super) struct Performance {
     from: DeckId,
@@ -78,7 +82,21 @@ impl Engine {
         has_stems: bool,
         plan: &Plan,
     ) -> Result<(), String> {
-        self.vet_performance(from, source_id, incoming, incoming.duration, has_stems, plan).map(|_| ())
+        self.vet_performance(from, source_id, incoming, incoming.duration, has_stems, plan, false).map(|_| ())
+    }
+
+    /// Like [`Engine::validate_performance`], for a plan meant as a long two-deck mashup: the
+    /// songs must beatmatch and play together for most of the score and half of one song.
+    /// A plan that passes is installed or armed like any other.
+    pub fn validate_mashup(
+        &self,
+        from: DeckId,
+        source_id: &str,
+        incoming: &DeckTrack,
+        has_stems: bool,
+        plan: &Plan,
+    ) -> Result<(), String> {
+        self.vet_performance(from, source_id, incoming, incoming.duration, has_stems, plan, true).map(|_| ())
     }
 
     /// Queue a plan once the incoming track (and its stems, if used) is installed.
@@ -126,6 +144,60 @@ impl Engine {
         Ok(old)
     }
 
+    /// Whether [`Engine::install_opening`] may replace both decks: nothing plays, loads or is
+    /// about to happen. Only a master volume fade may be running.
+    pub fn ready_for_opening(&self) -> Result<(), String> {
+        let why = if self.decks.iter().any(|d| d.playing || d.is_jumping()) {
+            "a song is already playing"
+        } else if self.decks.iter().any(|d| d.loading) {
+            "a song is still loading"
+        } else if self.mix.is_some() || self.performance.is_some() {
+            "another transition is already planned"
+        } else if !self.scheduled.is_empty() {
+            "clear the scheduled commands first, they would interrupt the mix"
+        } else if self.ramps.iter().any(|r| r.param != Param::MasterVolume) {
+            "a fade is still running, wait for it to finish or cancel it"
+        } else {
+            return Ok(());
+        };
+        Err(why.into())
+    }
+
+    /// Start a set straight into an armed plan. `staged` is a private engine whose outgoing deck
+    /// already plays, with the plan installed but not begun. This swaps in its decks and plan, with
+    /// the crossfader centred and the outgoing deck as master. Master volume, quantize, keylock and
+    /// the output stay as they are. On an error nothing has changed. Afterwards `staged` holds the
+    /// replaced decks: drop it once the audio lock is released.
+    pub fn install_opening(&mut self, staged: &mut Engine) -> Result<(), String> {
+        self.ready_for_opening()?;
+        let from = match &staged.performance {
+            Some(p) if p.live.is_none() => p.from,
+            _ => return Err("the opening has no plan waiting to start".into()),
+        };
+        let (a, b) = (staged.deck(from), staged.deck(from.other()));
+        if staged.sr != self.sr
+            || !a.has_track()
+            || !a.playing
+            || a.is_jumping()
+            || !b.has_track()
+            || b.playing
+            || staged.mix.is_some()
+            || !staged.scheduled.is_empty()
+            || !staged.ramps.is_empty()
+        {
+            return Err("the opening isn't ready to play".into());
+        }
+        std::mem::swap(&mut self.decks, &mut staged.decks);
+        for (d, old) in self.decks.iter_mut().zip(&staged.decks) {
+            d.keylock = old.keylock;
+        }
+        self.performance = staged.performance.take();
+        // Nothing is audible yet, so it can snap.
+        self.crossfader = Smoothed::new(0.0);
+        self.master_deck = Some(from);
+        Ok(())
+    }
+
     fn build_performance(
         &self,
         from: DeckId,
@@ -140,7 +212,7 @@ impl Engine {
         };
         let sr = self.sr as f64;
         let Vetted { start_beat, cue_seconds, matched, moves } =
-            self.vet_performance(from, source_id, track, audio.frames() as f64 / sr, has_stems, plan)?;
+            self.vet_performance(from, source_id, track, audio.frames() as f64 / sr, has_stems, plan, false)?;
         let cue = cue_seconds * sr;
         if cue >= last as f64 {
             return Err("there is no music left after cue_seconds".into());
@@ -157,8 +229,72 @@ impl Engine {
         })
     }
 
+    /// Score beats, independent of the file playhead during a loop.
+    pub fn performance_elapsed(&self) -> Option<f64> {
+        self.performance.as_ref()?.live.as_ref().map(|live| live.elapsed)
+    }
+
     pub fn performance_active(&self) -> bool {
         self.performance.is_some()
+    }
+
+    /// Move a deck to a position in seconds of its song. Unlike [`Command::Seek`] this keeps an
+    /// armed plan, and refuses whatever could disturb it. On an error nothing has changed.
+    pub fn seek_guarded(&mut self, deck: DeckId, track_id: &str, seconds: f64) -> Result<(), String> {
+        let d = self.deck(deck);
+        if !d.has_track() || self.loaded_track_id(deck) != Some(track_id) {
+            return Err(format!("deck {deck:?} no longer has '{track_id}' loaded"));
+        }
+        if d.loading {
+            return Err(format!("deck {deck:?} is still loading"));
+        }
+        if d.is_jumping() {
+            return Err(format!("deck {deck:?} is still jumping or stopping, try again in a moment"));
+        }
+        if self.mix.is_some() {
+            return Err("the Auto DJ has a mix planned, cancel it first".into());
+        }
+        if !self.scheduled.is_empty() {
+            return Err("clear the scheduled commands first, a jump could set them off".into());
+        }
+        if d.loop_region.is_some_and(|l| l.active) {
+            return Err(format!("exit the loop on deck {deck:?} first"));
+        }
+        // Also the other deck's: this one may be following it.
+        if self.ramps.iter().any(|r| matches!(r.param, Param::Tempo { .. })) {
+            return Err("a tempo fade is still running, wait for it to finish".into());
+        }
+        let last = d.secs(d.frames()) - SEEK_TAIL_SECONDS;
+        if !(0.0..=last).contains(&seconds) {
+            return Err(format!("the position must be from 0 to {last:.1} s of the song"));
+        }
+        if let Some(p) = &self.performance {
+            if p.live.is_some() {
+                return Err("a transition is running".into());
+            }
+            if p.from != deck {
+                return Err(format!("deck {deck:?} is cued for the armed transition"));
+            }
+            let start = d.secs(d.frames_at_beat(p.start));
+            let latest = start - SEEK_LEAD_SECONDS * d.base_rate();
+            // The playhead still moves while it fades out for the jump.
+            if d.secs(d.pos) > latest {
+                return Err("the armed transition is about to start".into());
+            }
+            if seconds > latest {
+                return Err(format!("the armed transition starts at {start:.1} s, stay before that or cancel it first"));
+            }
+            // Arming made sure that fades end before the start. Keep it that way.
+            let wait = (start - seconds) / d.base_rate() * self.sr as f64;
+            if self.ramps.iter().any(|r| {
+                r.param != Param::MasterVolume && (r.start + r.frames).saturating_sub(self.clock) as f64 > wait
+            }) {
+                return Err("a fade would still be running when the armed transition starts".into());
+            }
+        }
+        let d = self.deck_mut(deck);
+        d.jump_to(d.frames_of(seconds));
+        Ok(())
     }
 
     /// Drop the plan. If it is already playing, the outgoing deck gets its settings back
@@ -195,6 +331,7 @@ impl Engine {
         self.deck_mut(deck).set_echo_beats(NEUTRAL_ECHO_BEATS);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn vet_performance(
         &self,
         from: DeckId,
@@ -203,6 +340,7 @@ impl Engine {
         incoming_seconds: f64,
         has_stems: bool,
         plan: &Plan,
+        mashup: bool,
     ) -> Result<Vetted, String> {
         if self.mix.is_some() || self.performance.is_some() {
             return Err("another transition is already running".into());
@@ -249,10 +387,11 @@ impl Engine {
             from_bpm: track.bpm,
             now: a.beat(),
             end: a.beat_at(a.frames()),
+            from_beats: a.frames() / a.frames_per_beat(),
             stems,
             automation: opening(from, settled),
         };
-        vet(setup, plan)
+        vet(setup, plan, mashup)
     }
 
     /// How much the crossfader lets through of the outgoing deck.

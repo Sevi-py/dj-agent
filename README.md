@@ -40,6 +40,15 @@ the opener. You can also start a track manually. **Continuous** starts on,
 chooses songs and plans up to two transitions ahead. Send a message at any time to
 steer the set. Moving a control interrupts planning. Disable Continuous for manual mixing.
 
+Try “Mash up two tracks for most of a song, swapping the drums under the vocal”
+or “Turn the next breakdown into a call and response between these tracks.”
+The DJ can plan up to 1,024 beats of two-deck music, then carry on with the
+incoming song. Chat shows both titles and the length of a planned mashup.
+
+Ask “Skip to five seconds before each transition” to audition the set faster.
+The DJ still plans each performance in full before jumping ahead. Open the work log
+from the chat header to see the tools used, the DJ's brief and the specialist's proposal.
+
 The [resident DJ](prompts/main.md) uses metadata and live deck state. A separate
 [transition designer](prompts/transition.md) listens to the full recordings to choose
 the idea and points. Only the designer sends music to OpenRouter, limited to the assigned

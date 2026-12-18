@@ -6,7 +6,6 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Result};
-use dj_core::performance::Move;
 use dj_core::protocol::{Command, DeckId, Param};
 use dj_core::Engine;
 use futures_util::future::BoxFuture;
@@ -126,7 +125,7 @@ fn conductor(r: &Request) -> Value {
 
 // ---------------------------------------------------------------- fixture
 
-/// Four 60 s songs with a kick at 120 BPM, analyzed once for all tests.
+/// Four 120 s songs with a kick at 120 BPM, analyzed once for all tests.
 fn songs_dir() -> &'static PathBuf {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
     DIR.get_or_init(|| {
@@ -134,7 +133,7 @@ fn songs_dir() -> &'static PathBuf {
         let _ = std::fs::remove_dir_all(&root);
         let library = Library::new(root.join("library"), root.join("data")).unwrap();
         for (n, name) in ["One", "Two", "Three", "Four"].iter().enumerate() {
-            let pcm: Vec<u8> = (0..RATE * 60)
+            let pcm: Vec<u8> = (0..RATE * 120)
                 .flat_map(|i| {
                     let t = (i % (RATE / 2)) as f32 / RATE as f32;
                     let kick = (-t * 30.0).exp() * (t * std::f32::consts::TAU * (60.0 + n as f32)).sin();
@@ -156,7 +155,7 @@ fn songs_dir() -> &'static PathBuf {
         }
         for id in library.scan().unwrap() {
             let t = library.analyze_blocking(&id).unwrap();
-            assert!((t.bpm - 120.0).abs() < 0.1 && t.duration > 59.0, "{t:?}");
+            assert!((t.bpm - 120.0).abs() < 0.1 && t.duration > 119.0, "{t:?}");
         }
         root
     })
@@ -319,7 +318,7 @@ async fn keeps_two_transitions_ahead() {
     assert_eq!(children[1].audio, [two.clone(), three.clone()]);
     for c in &children {
         assert_eq!(c.messages.len(), 2, "a child starts fresh");
-        assert_eq!(c.tools, ["submit_transition", "preview_alignment"]);
+        assert_eq!(c.tools, ["submit_transition", "check_timing", "preview_alignment"]);
         let system = c.messages[0]["content"].as_str().unwrap();
         assert!(system.contains(r#""Say \"hi\"\n# Not a heading""#), "the brief stays one JSON string");
         assert!(c.context()["now"]["decks"]["a"]["seconds_left"].is_number());
@@ -328,7 +327,7 @@ async fn keeps_two_transitions_ahead() {
     assert!(seen.iter().filter(|r| !r.is_child()).all(|r| r.audio.is_empty()));
 
     // Play through the first one. The second is only now offered, with its plan, and then armed.
-    b.render(40.0);
+    b.render(60.0);
     assert!(b.app.engine.lock().deck(DeckId::B).playing);
     b.until("the next one is armed", |b| b.on(DeckId::A) == Some(three.clone()) && b.performing()).await;
     let seen = b.requests.lock().clone();
@@ -429,6 +428,9 @@ async fn arming_rechecks_the_epoch_and_the_deck_under_the_lock() {
     b.play_one().await;
     let app = &b.app;
     let submission = |id: u64| Planned {
+        opening: false,
+        start_bpm: 120.0,
+        mode: turn::Mode::Transition,
         id,
         from: DeckId::A,
         source_id: b.id("One"),
@@ -565,24 +567,26 @@ async fn the_child_can_place_points_by_ear() {
     let two = b.id("Two");
     b.answers(move |r, n| {
         if n == 1 {
-            let p = json!({ "start_seconds": 25.1, "cue_seconds": 4.2 });
+            let p = json!({ "start_seconds": 55.1, "cue_seconds": 4.2 });
             return Ok(use_tool("preview_alignment", p));
         }
         let p = r.results()[0].clone();
         let spb = 60.0 / r.context()["outgoing"]["bpm"].as_f64().unwrap();
         let (beat, secs) = (p["result"]["start_beat"].as_f64().unwrap(), p["result"]["start_seconds"].as_f64().unwrap());
-        assert!(beat.fract() == 0.0 && (secs - 25.1).abs() <= spb / 2.0 + 0.01, "{p}");
+        assert!(beat.fract() == 0.0 && (secs - 55.1).abs() <= spb / 2.0 + 0.01, "{p}");
         assert!((p["result"]["cue_seconds"].as_f64().unwrap() - 4.2).abs() <= spb / 2.0 + 0.01, "{p}");
         assert!(p["result"]["matched"] == true && p["requests_left"] == 2, "{p}");
+        let room = p["result"]["window"]["max_beats"].as_f64().unwrap();
+        assert!((127.0..=128.0).contains(&room), "{p}");
         let mut plan = plan_json("a", "b", 0.0);
         plan.as_object_mut().unwrap().remove("start_beat");
-        plan["start_seconds"] = json!(25.1);
+        plan["start_seconds"] = json!(55.1);
         plan["cue_seconds"] = json!(4.2);
         Ok(use_tool("submit_transition", json!({ "idea": "By ear", "plan": plan })))
     });
     let args = serde_json::from_value(json!({ "track_id": two })).unwrap();
     let epoch = *b.app.agent.epoch.borrow();
-    let proposal = turn::plan(&b.app, epoch, args).await.unwrap();
+    let proposal = turn::plan(&b.app, epoch, args, None).await.unwrap();
     let preview = b.requests.lock()[1].results()[0]["result"].clone();
     // The submission lands on exactly what the preview promised.
     assert_eq!(proposal["plan"]["start_beat"], preview["start_beat"]);
@@ -591,37 +595,31 @@ async fn the_child_can_place_points_by_ear() {
 
     let stale = serde_json::from_value(json!({ "track_id": b.id("Three") })).unwrap();
     b.answers(|r, _| Ok(submit(&r)));
-    assert!(turn::plan(&b.app, epoch + 1, stale).await.is_err());
+    assert!(turn::plan(&b.app, epoch + 1, stale, None).await.is_err());
     assert_eq!(b.state().queue.len(), 1, "a stale child can't queue anything");
 }
 
 #[test]
 fn the_child_schema_is_small_and_matches_the_engine() {
-    let tool = turn::submit_tool();
+    use turn::Mode;
+    for (mode, min, max) in [
+        (Mode::Transition, 4.0, 128.0),
+        (Mode::Performance, 4.0, 1024.0),
+        (Mode::Mashup, 64.0, 1024.0),
+    ] {
+        let tool = turn::submit_tool(mode);
+        let props = &tool["function"]["parameters"]["properties"]["plan"]["properties"];
+        assert_eq!(props["length_beats"]["minimum"], min);
+        assert_eq!(props["length_beats"]["maximum"], max);
+        assert_eq!(props["moves"]["maxItems"], 64);
+    }
+    let tool = turn::submit_tool(Mode::Transition);
     let text = tool.to_string();
     assert!(text.len() < 6000 && !text.contains("$ref"), "{} bytes", text.len());
     let moves = &tool["function"]["parameters"]["properties"]["plan"]["properties"]["moves"];
-    let commands = moves["items"]["properties"]["command"]["anyOf"].as_array().unwrap();
-    assert_eq!(commands.len(), 7);
-    // Build an example of every command from its schema and read it back.
-    fn example(s: &Value) -> Value {
-        if let Some(c) = s.get("const") {
-            c.clone()
-        } else if let Some(e) = s.get("enum") {
-            e[0].clone()
-        } else if let Some(p) = s["properties"].as_object() {
-            p.iter().map(|(k, v)| (k.clone(), example(v))).collect::<serde_json::Map<_, _>>().into()
-        } else {
-            json!(1.0)
-        }
-    }
-    for c in commands {
-        let m = json!({ "at": 0, "command": example(c) });
-        serde_json::from_value::<Move>(m.clone()).unwrap_or_else(|e| panic!("{m}: {e}"));
-    }
-    for kind in commands[0]["properties"]["param"]["properties"]["kind"]["enum"].as_array().unwrap() {
-        serde_json::from_value::<Param>(json!({ "kind": kind, "deck": "a" })).unwrap();
-    }
+    assert_eq!(moves["items"]["type"], "array");
+    assert_eq!(moves["items"]["maxItems"], 6);
+    assert!(text.len() < 3000);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -842,4 +840,242 @@ async fn starting_a_cued_song_respects_its_level_and_a_later_manual_pause() {
     b.render(0.2);
     assert!(!b.app.agent.inner.lock().reply_due);
     assert!(!b.app.engine.lock().peek().decks[1].playing);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mashup_needs_real_overlap_then_hands_back_to_the_continuous_queue() {
+    let b = Booth::new();
+    b.play_one().await;
+    b.answers(|r, n| {
+        assert!(r.is_child());
+        let context = r.context();
+        if context["incoming"]["title"] == "Three" {
+            assert_eq!(context["mode"], "transition");
+            assert_eq!(context["now"]["transitions"][0]["mode"], "mashup");
+            assert!(context["earliest_start_beat"].as_f64().unwrap() >= 88.0);
+            return Ok(submit(&r));
+        }
+        assert_eq!(context["mode"], "mashup");
+        assert!(context["window"]["max_beats"].as_f64().unwrap() >= 128.0);
+        assert!(context["window"]["min_overlap_beats"].as_f64().unwrap() >= 119.0);
+        assert!(r.messages[0]["content"].as_str().unwrap().trim_end().ends_with("\"Trade the bassline.\""));
+        // A long timeline with nothing layered until the final bars must be rejected.
+        let mut plan = plan_json("a", "b", 92.0);
+        plan["length_beats"] = json!(128);
+        plan["moves"][1]["at"] = json!(if n == 1 { 56 } else { 0 });
+        plan["moves"][2]["at"] = json!(32);
+        plan["moves"][3]["at"] = json!(32);
+        if n == 2 {
+            assert!(r.results()[0]["error"].is_string());
+        }
+        Ok(use_tool("submit_transition", json!({ "idea": "Trade the bass midway", "plan": plan })))
+    });
+    let args = serde_json::from_value(json!({
+        "track_id": b.id("Two"), "mode": "mashup", "request": "Trade the bassline."
+    })).unwrap();
+    let epoch = *b.app.agent.epoch.borrow();
+    let proposal = turn::plan(&b.app, epoch, args, None).await.unwrap();
+    assert_eq!(b.requests.lock().len(), 2);
+    assert_eq!(proposal["mode"], "mashup");
+    assert_eq!(b.on(DeckId::B), None);
+    assert!(!b.performing());
+    turn::approve(&b.app, epoch, proposal["id"].as_u64().unwrap()).await.unwrap();
+    let next = serde_json::from_value(json!({ "track_id": b.id("Three") })).unwrap();
+    let following = turn::plan(&b.app, epoch, next, None).await.unwrap();
+    let queue = b.state().queue;
+    assert_eq!(queue[0].mode, turn::Mode::Mashup);
+    assert_eq!(queue[0].length_beats, 128.0);
+    assert!(queue[0].armed && !queue[1].armed);
+    b.render(56.0);
+    let state = b.app.engine.lock().peek();
+    assert!(state.decks.iter().all(|d| d.playing && d.volume > 0.5));
+    assert!(state.decks[1].eq.low < -30.0);
+    b.render(15.0);
+    let state = b.app.engine.lock().peek();
+    assert!(state.decks[0].eq.low < -30.0 && state.decks[1].eq.low == 0.0);
+    b.render(40.0);
+    assert!(!b.performing());
+    b.app.agent.next_step(&b.app);
+    turn::approve(&b.app, epoch, following["id"].as_u64().unwrap()).await.unwrap();
+    assert_eq!(b.on(DeckId::A), Some(b.id("Three")));
+    assert!(b.performing());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unmatchable_mashup_spends_no_audio_requests() {
+    let b = Booth::new();
+    b.play_one().await;
+    b.app.execute(Command::SetParam { param: Param::Tempo { deck: DeckId::A }, value: 18.0 });
+    b.answers(|_, _| panic!("unmatchable pair sent to a specialist"));
+    let args = serde_json::from_value(json!({ "track_id": b.id("Two"), "mode": "mashup" })).unwrap();
+    let epoch = *b.app.agent.epoch.borrow();
+    assert!(turn::plan(&b.app, epoch, args, None).await.is_err());
+    assert!(b.requests.lock().is_empty());
+    assert!(b.on(DeckId::B).is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn clock_and_work_log_follow_a_specialist_and_sleep_cannot_delay_review() {
+    let b = Booth::new();
+    b.play_one().await;
+    let two = b.id("Two");
+    b.answers(move |r, n| {
+        assert!(r.tools.iter().any(|t| t == "check_timing"));
+        Ok(match n {
+            1 => use_tool("skip_to_transition", json!({"repeat":true,"seconds_before":5})),
+            2 => {
+                let mut answer = use_tool("plan_transition", json!({
+                    "track_id":two,"request":"Trade basslines","summary":"Choose a matching groove."
+                }));
+                let mut nap = use_tool("sleep",json!({"seconds":300}))["tool_calls"][0].take();
+                nap["id"] = json!("nap");
+                answer["tool_calls"].as_array_mut().unwrap().push(nap);
+                answer
+            }
+            3 => {
+                assert!(r.is_child());
+                let mut call = use_tool("check_timing", json!({"summary":"Check the cue window."}));
+                call["_public_summary"] = json!("Checking room for a full phrase.");
+                call
+            }
+            4 => {
+                assert!(r.is_child());
+                assert!(!r.messages.iter().any(|m| m.get("_public_summary").is_some()));
+                assert!(r.results()[0]["result"]["a"]["seconds_left"].as_f64().unwrap() > 110.0);
+                submit(&r)
+            }
+            5 => {
+                assert_eq!(r.results()[2]["result"]["sleeping_seconds"], 0);
+                use_tool("approve_transition", json!({"id":r.results()[1]["result"]["id"]}))
+            }
+            6 => {
+                assert_eq!(r.results()[3]["result"]["starts_in_seconds"], 5.0);
+                say("Ready.")
+            }
+            _ => panic!("unexpected call"),
+        })
+    });
+    b.app.agent.message("Skip to five seconds before each transition").unwrap();
+    let epoch = *b.app.agent.epoch.borrow();
+    assert_eq!(turn::run(&b.app, epoch).await.unwrap(), End::Done);
+    assert!(b.performing());
+    b.render(0.1);
+    let time = booth::timing(&b.app);
+    assert!((4.8..5.1).contains(&time["next"]["starts_in_seconds"].as_f64().unwrap()));
+    assert!(b.app.agent.inner.lock().skip.unwrap().repeat);
+
+    let log = json!(b.app.agent.activity());
+    let parent = &log[1];
+    assert_eq!(parent["brief"], "Trade basslines");
+    assert_eq!(parent["summary"], "Choose a matching groove.");
+    assert_eq!(parent["output"]["to"], "Two");
+    assert_eq!(log[2]["kind"], "summary");
+    assert_eq!(log[3]["name"], "check_timing");
+    assert_eq!(log[4]["name"], "submit_transition");
+    for n in 2..=4 {
+        assert_eq!(log[n]["parent_id"], parent["id"]);
+        assert_eq!(log[n]["message_id"], 1);
+    }
+    assert!(log.as_array().unwrap().iter().all(|e| e["status"] == "done"));
+    assert!(!log.to_string().contains("input_audio"));
+    assert!(!b.app.agent.frame().contains("Trade basslines"));
+    b.app.execute(Command::SetQuantize { enabled: false });
+    assert!(b.app.agent.inner.lock().skip.is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn late_plans_are_refused_before_sending_audio_and_early_cues_cannot_be_armed() {
+    let b = Booth::new();
+    b.play_one().await;
+    b.answers(|r, _| {
+        assert!(r.context()["earliest_start_beat"].as_f64().unwrap() >= 90.0);
+        Ok(use_tool("submit_transition", json!({"idea":"Too close","plan":plan_json("a","b",30.0)})))
+    });
+    let args = || serde_json::from_value(json!({"track_id":b.id("Two")})).unwrap();
+    let epoch = *b.app.agent.epoch.borrow();
+    let why = turn::plan(&b.app, epoch, args(), None).await.unwrap_err();
+    assert!(why.contains("too early"), "{why}");
+    let before = b.requests.lock().len();
+    b.render(90.0);
+    assert_eq!(booth::timing(&b.app)["a"]["has_planning_time"], false);
+    let why = turn::plan(&b.app, epoch, args(), None).await.unwrap_err();
+    assert!(why.contains("too late"), "{why}");
+    assert_eq!(b.requests.lock().len(), before);
+    assert!(b.state().queue.is_empty() && !b.performing());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn opening_mashup_has_no_live_deadline_or_deck_side_effects_until_review() {
+    let b = Booth::new();
+    let (a, c) = (b.id("One"), b.id("Two"));
+    b.answers(move |r, n| {
+        Ok(match n {
+            1 => use_tool("plan_transition", json!({
+                "opener_track_id": a, "track_id": c, "mode":"mashup", "request":"Swap bass parts"
+            })),
+            2 => {
+                let task = r.context();
+                assert!(r.is_child() && task["opening"] == true && task["playing_now"] == false);
+                assert_eq!(r.audio, [a.clone(), c.clone()]);
+                assert!(task["window"]["max_beats"].as_f64().unwrap() >= 160.0);
+                use_tool("submit_transition", json!({
+                    "idea":"Trade basslines for the middle eight",
+                    "plan":{"start_beat":16, "cue_seconds":0, "length_beats":160, "moves":[
+                        [0,"b","eq_low",-40], [0,"b","volume",0.85,4],
+                        [64,"a","eq_low",-40], [64,"b","eq_low",0],
+                        [156,"b","reset_channel"], [156,"a","volume",0,4]
+                    ]}
+                }))
+            }
+            3 => {
+                let result = &r.results()[0];
+                assert_eq!(result["result"]["opening"], true, "{result}");
+                assert!(result["now"]["decks"]["a"]["track"].is_null());
+                assert!(result["now"]["decks"]["b"]["track"].is_null());
+                use_tool("approve_transition", json!({"id":result["result"]["id"]}))
+            }
+            4 => {
+                assert_eq!(r.results()[1]["result"]["armed"], true);
+                say("Ready.")
+            }
+            _ => panic!("unexpected call"),
+        })
+    });
+    b.app.agent.message("Play a mashup").unwrap();
+    let epoch = *b.app.agent.epoch.borrow();
+    turn::run(&b.app, epoch).await.unwrap();
+    let state = b.app.engine.lock().peek();
+    assert!(state.decks[0].playing && !state.decks[1].playing);
+    assert_eq!(b.on(DeckId::A), Some(b.id("One")));
+    assert_eq!(b.on(DeckId::B), Some(b.id("Two")));
+    b.render(32.0);
+    assert!(b.app.engine.lock().peek().decks.iter().all(|d| d.playing && d.volume > 0.5));
+    let remaining = (160.0 - b.app.engine.lock().performance_elapsed().unwrap()) * 0.5;
+    b.render(remaining + 1.0);
+    assert!(!b.performing());
+    assert!(b.app.engine.lock().deck(DeckId::B).playing);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn manual_input_cancels_both_decks_of_a_staged_opening() {
+    let b = Booth::new();
+    b.answers(|r, _| Ok(submit(&r)));
+    b.app.agent.message("Open with an edit").unwrap();
+    let epoch = *b.app.agent.epoch.borrow();
+    let args = serde_json::from_value(json!({
+        "opener_track_id":b.id("One"), "track_id":b.id("Two"), "mode":"performance"
+    })).unwrap();
+    let proposal = turn::plan(&b.app, epoch, args, None).await.unwrap();
+    let id = proposal["id"].as_u64().unwrap();
+    let hold = b.app.agent.decoding.clone().lock_owned().await;
+    let app = b.app.clone();
+    let approving = tokio::spawn(async move { turn::approve(&app, epoch, id).await });
+    tokio::task::yield_now().await;
+    b.app.execute(Command::SetParam { param: Param::Volume { deck: DeckId::A }, value: 0.3 });
+    drop(hold);
+    assert!(approving.await.unwrap().is_err());
+    let state = b.app.engine.lock().peek();
+    assert!(state.decks.iter().all(|d| !d.playing && d.track.is_none()));
+    assert_eq!(state.decks[0].volume, 0.3);
+    assert!(b.state().queue.is_empty());
 }

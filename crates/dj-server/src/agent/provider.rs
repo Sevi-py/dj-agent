@@ -33,7 +33,7 @@ pub async fn complete(
                 .any(|t| t["function"]["name"] == "submit_transition")
                 && tools.iter().all(|t| matches!(
                     t["function"]["name"].as_str(),
-                    Some("submit_transition" | "preview_alignment")
+                    Some("submit_transition" | "preview_alignment" | "check_timing")
                 )),
             "Audio is only available to the transition planner."
         );

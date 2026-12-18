@@ -3,7 +3,7 @@
 import { apiUrl, MOCK_MODE } from './config'
 import { mockStemBackend, mockWaveform } from './mock/data'
 import { mockEngine } from './mock/engine'
-import type { AgentRequest, AgentState, Command, CommandResult, Job, StemBackendInfo, Track, Waveform } from './protocol'
+import type { AgentActivityEntry, AgentRequest, AgentState, Command, CommandResult, Job, StemBackendInfo, Track, Waveform } from './protocol'
 
 export class ApiError extends Error {
   readonly status: number
@@ -84,5 +84,10 @@ export const api = {
   agent(body: AgentRequest): Promise<AgentState> {
     if (MOCK_MODE) return delay(body).then((b) => mockEngine().agent.request(b))
     return request('/api/agent', { ...json(body), signal: AbortSignal.timeout(15_000) })
+  },
+  agentActivity(signal?: AbortSignal): Promise<AgentActivityEntry[]> {
+    if (MOCK_MODE) return delay(null).then(() => mockEngine().agent.activity())
+    const timeout = AbortSignal.timeout(15_000)
+    return request('/api/agent/activity', { signal: signal ? AbortSignal.any([signal, timeout]) : timeout })
   },
 }
