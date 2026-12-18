@@ -1,3 +1,4 @@
+mod agent;
 mod app;
 mod http;
 mod library;
@@ -44,6 +45,7 @@ async fn main() -> Result<()> {
     let app = app::App::new(engine, library, stems);
     app.rescan()?;
     tokio::spawn(app.clone().run_ticker());
+    tokio::spawn(agent::run(app.clone()));
 
     let dist = env_path("DJ_WEB_DIST", root.join("apps/web/dist"));
     let dist = dist.join("index.html").exists().then_some(dist);

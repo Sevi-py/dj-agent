@@ -6,12 +6,14 @@ use std::sync::Arc;
 use crate::buffer::{Frame, StemBuffers, TrackBuffers};
 use crate::deck::{Deck, LoopRegion, Smoothed};
 use crate::dsp::{ease, soft_clip};
+use crate::performance::match_tempo;
 use crate::protocol::{
     Command, CommandResult, Curve, DeckId, DeckTrack, Duration, EngineState, Param, RampInfo,
     ScheduledInfo, Stem, Trigger, HOT_CUE_SLOTS,
 };
 
 mod mix;
+mod performance;
 
 const BLOCK: usize = 64;
 
@@ -49,6 +51,7 @@ pub enum EngineEvent {
 pub struct Engine {
     monitor: Option<Vec<Frame>>,
     mix: Option<mix::Mix>,
+    performance: Option<performance::Performance>,
     sr: u32,
     clock: u64,
     decks: [Deck; 2],
@@ -74,6 +77,7 @@ impl Engine {
         Self {
             monitor: None,
             mix: None,
+            performance: None,
             sr: sample_rate,
             clock: 0,
             decks: [Deck::new(DeckId::A, sample_rate), Deck::new(DeckId::B, sample_rate)],
@@ -116,7 +120,7 @@ impl Engine {
     // ------------------------------------------------------------------ loading
 
     pub fn set_loading(&mut self, deck: DeckId, loading: bool) {
-        if loading { self.cancel_mix(); }
+        if loading { self.cancel_transition(); }
         self.deck_mut(deck).loading = loading;
     }
 
@@ -129,7 +133,7 @@ impl Engine {
         audio: Arc<TrackBuffers>,
         stems: Option<Arc<StemBuffers>>,
     ) -> (Option<Arc<TrackBuffers>>, Option<Arc<StemBuffers>>) {
-        self.cancel_mix();
+        self.cancel_transition();
         let d = self.deck_mut(deck);
         let old = (d.audio.take(), d.stems.take());
         d.load(track, audio, stems);
@@ -184,15 +188,7 @@ impl Engine {
 
     /// Tempo (percent) that makes `deck` match `bpm`, folding half/double time.
     fn tempo_to_match(&self, deck: DeckId, bpm: f64) -> f32 {
-        let own = self.deck(deck).track_bpm();
-        let mut target = bpm;
-        while target / own > 1.42 {
-            target /= 2.0;
-        }
-        while target / own < 0.7 {
-            target *= 2.0;
-        }
-        (((target / own) - 1.0) * 100.0).clamp(-50.0, 50.0) as f32
+        match_tempo(self.deck(deck).track_bpm(), bpm).clamp(-50.0, 50.0) as f32
     }
 
     fn phase_error_beats(&self, deck: DeckId, master: DeckId) -> f64 {
@@ -346,13 +342,16 @@ impl Engine {
 
     fn apply_inner(&mut self, cmd: Command) -> Result<CommandResult, CommandResult> {
         match &cmd {
+            Command::AutoMix { .. } if self.performance_active() => {
+                return Err(CommandResult::err("a planned transition is running, cancel it first"));
+            }
             Command::AutoMix { outro } => return self.plan_mix(*outro),
-            Command::CancelMix => { self.cancel_mix(); return Ok(CommandResult::ok()); }
+            Command::CancelMix => { self.cancel_transition(); return Ok(CommandResult::ok()); }
             Command::SetParam { param: Param::MasterVolume, .. }
             | Command::Ramp { param: Param::MasterVolume, .. }
             | Command::Schedule { .. } | Command::Unschedule { .. }
             | Command::SetQuantize { .. } => {}
-            _ => self.cancel_mix(),
+            _ => self.cancel_transition(),
         }
         let q = self.quantize;
         match cmd {
@@ -552,7 +551,7 @@ impl Engine {
                 }
             }
             Command::SetEcho { deck, beats } => {
-                self.deck_mut(deck).echo_beats = beats.clamp(1.0 / 16.0, 8.0);
+                self.deck_mut(deck).set_echo_beats(beats.clamp(1.0 / 16.0, 8.0));
             }
             Command::SetParam { param, value } => {
                 self.ramps.retain(|r| r.param != param);
@@ -569,6 +568,7 @@ impl Engine {
                 Some(p) => self.ramps.retain(|r| r.param != p),
                 None => self.ramps.clear(),
             },
+            Command::ResetChannel { deck } => self.reset_channel(deck),
             Command::ToggleStem { deck, stem } => {
                 let p = Param::stem(stem, deck);
                 let v = self.param_value(p);
@@ -702,6 +702,7 @@ impl Engine {
             let n = BLOCK.min(out.len() - done);
             self.process_control();
             self.advance_mix();
+            self.advance_performance();
 
             let xf = self.crossfader.step(self.smooth_coeff);
             let xf_gain = |x: f32, deck: DeckId| -> f32 {
@@ -719,6 +720,9 @@ impl Engine {
             for deck in self.decks.iter_mut() {
                 let g = (xf_gain(xf.0, deck.id), xf_gain(xf.1, deck.id));
                 deck.render(block, g, self.smooth_coeff);
+            }
+            if let Some(p) = &mut self.performance {
+                p.count(&self.decks, n);
             }
             let inv = 1.0 / n as f32;
             for (k, f) in block.iter().enumerate() {

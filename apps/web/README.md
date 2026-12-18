@@ -24,6 +24,7 @@ bun run lint
 - `src/lib/protocol.ts` – engine types (mirror of `crates/dj-core`)
 - `src/lib/commands.ts` – `sendCommand(cmd, { source })`, the only way the UI controls the engine; an agent should call it with `source: 'agent'`
 - `src/lib/connection.ts` / `store.ts` – WebSocket with reconnect, live engine state (zustand)
+- `src/lib/agent.ts` – AI DJ chat: snapshots from the WebSocket, outgoing messages over `POST /api/agent`
 - `src/lib/live.ts` / `frame.ts` – playhead interpolation and the shared animation loop
 - `src/lib/mock/` – mock engine
 - `src/components/{waveform,deck,mixer,library,agent,layout,controls,ui}`

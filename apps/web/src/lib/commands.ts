@@ -179,6 +179,7 @@ export function describeCommand(c: Command): string {
     case 'ramp': return `Ramp ${describeParam(c.param)} → ${fmt(c.to)} over ${describeDuration(c.duration)}${c.curve ? ` (${c.curve})` : ''}`
     case 'cancel_ramps': return c.param ? `Cancel ramp ${describeParam(c.param)}` : 'Cancel all ramps'
     case 'toggle_stem': return `Toggle ${c.stem} ${D}`
+    case 'reset_channel': return `Reset channel ${D}`
     case 'set_quantize': return `Quantize ${c.enabled ? 'on' : 'off'}`
     case 'schedule': return `Schedule “${c.label ?? describeCommand(c.command)}”`
     case 'unschedule': return c.id !== undefined ? `Unschedule #${c.id}` : 'Unschedule all'

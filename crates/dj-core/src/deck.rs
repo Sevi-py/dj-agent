@@ -115,6 +115,8 @@ pub struct Deck {
 
     pub params: ChannelParams,
     pub echo_beats: f64,
+    /// Keep the delay time while the echo rings out after a handoff, so it doesn't bend.
+    echo_hold: bool,
     /// 0 = the original file is playing, 1 = the stems are.
     stem_blend: f32,
 
@@ -131,7 +133,7 @@ pub struct Deck {
     pub peak: [f32; 2],
 }
 
-const DECLICK_SECONDS: f32 = 0.004;
+pub(crate) const DECLICK_SECONDS: f32 = 0.004;
 /// Blend time between the original file and the stems: long enough to hide the small
 /// differences between them, short enough that muting a stem still feels instant.
 const STEM_BLEND_SECONDS: f32 = 0.02;
@@ -162,6 +164,7 @@ impl Deck {
             loop_in: None,
             params: ChannelParams::default(),
             echo_beats: 0.75,
+            echo_hold: false,
             stem_blend: 0.0,
             eq: IsolatorEq::new(srf),
             filter: DjFilter::new(srf),
@@ -284,6 +287,7 @@ impl Deck {
             self.declick = 0.0;
             self.wsola.reset();
         }
+        self.echo_hold = false;
         // A pending jump still has to fade out first; it fades back in by itself.
         self.declick_target = if self.pending.is_some() { 0.0 } else { 1.0 };
     }
@@ -296,6 +300,17 @@ impl Deck {
             });
             self.declick_target = 0.0;
         }
+    }
+
+    /// Pause with the echo ringing out unchanged, whatever happens to the knobs.
+    pub fn pause_with_tail(&mut self) {
+        self.pause();
+        self.echo_hold = true;
+    }
+
+    pub fn set_echo_beats(&mut self, beats: f64) {
+        self.echo_beats = beats;
+        self.echo_hold = false;
     }
 
     /// Jump the playhead, crossfading through silence when playing.
@@ -429,6 +444,10 @@ impl Deck {
         if n == 0 {
             return;
         }
+        // Hold the channel strip during the few ms of fading out to a pause. Settings
+        // restored at the same moment would otherwise leak into the fade.
+        let stopping = matches!(self.pending, Some(Pending::Pause | Pending::JumpAndPause(_)));
+        let smooth_coeff = if stopping { 0.0 } else { smooth_coeff };
         let p = &mut self.params;
         let vol = p.volume.step(smooth_coeff);
         let trim = p.trim.step(smooth_coeff);
@@ -451,8 +470,10 @@ impl Deck {
         let trim_g = (db_to_gain(trim.0), db_to_gain(trim.1));
         self.filter.set(if filt.abs() < 0.02 { 0.0 } else { filt });
 
-        let spb_out = 60.0 / self.effective_bpm().max(1.0);
-        self.echo.set_delay_frames((self.echo_beats * spb_out * self.sr) as f32);
+        if !self.echo_hold {
+            let spb_out = 60.0 / self.effective_bpm().max(1.0);
+            self.echo.set_delay_frames((self.echo_beats * spb_out * self.sr) as f32);
+        }
 
         let active = self.playing && self.audio.is_some();
         if !active && self.echo.is_silent() && wet.1 < 1e-4 {

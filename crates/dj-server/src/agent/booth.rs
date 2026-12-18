@@ -1,0 +1,161 @@
+//! What is happening on the decks, for the conductor (`Facts`) and for the models (`view`).
+
+use dj_core::library::Track;
+use dj_core::protocol::{DeckId, DeckState};
+use dj_core::Engine;
+use serde_json::{json, Value};
+
+use super::{clip, songs, Inner, Planned};
+use crate::app::App;
+
+const MAX_RAMPS: usize = 8;
+const MAX_SCHEDULED: usize = 4;
+
+pub struct DeckFacts {
+    pub track: Option<String>,
+    pub playing: bool,
+    /// Fading out to pause or jump.
+    pub jumping: bool,
+    pub loading: bool,
+    pub beat: f64,
+}
+
+pub struct Facts {
+    pub decks: [DeckFacts; 2],
+    /// A custom transition is armed or running.
+    pub performing: bool,
+    /// The built-in Auto DJ is armed or mixing.
+    pub mixing: bool,
+}
+
+impl Facts {
+    pub fn read(e: &Engine) -> Self {
+        Self {
+            decks: DeckId::ALL.map(|id| {
+                let d = e.deck(id);
+                DeckFacts {
+                    track: e.loaded_track_id(id).map(String::from),
+                    playing: d.playing,
+                    jumping: d.is_jumping(),
+                    loading: d.loading,
+                    beat: if d.has_track() { d.beat() } else { 0.0 },
+                }
+            }),
+            performing: e.performance_active(),
+            mixing: e.peek().mix.is_some(),
+        }
+    }
+
+    pub fn deck(&self, id: DeckId) -> &DeckFacts {
+        &self.decks[id.index()]
+    }
+}
+
+impl Planned {
+    pub fn started(&self, e: &Engine) -> bool {
+        e.deck(self.from).beat() >= self.plan.start_beat
+    }
+
+    /// Without the plan itself, which is long.
+    pub fn json(&self, running: bool) -> Value {
+        let status = match (self.armed, running) {
+            (true, true) => "running",
+            (true, false) => "armed",
+            _ => "proposed",
+        };
+        json!({
+            "id": self.id,
+            "from": self.source_title,
+            "to": self.title,
+            "idea": self.idea,
+            "start_beat": self.plan.start_beat,
+            "length_beats": self.plan.length_beats,
+            "status": status,
+        })
+    }
+}
+
+pub fn beat_at(track: &Track, seconds: f64) -> f64 {
+    (seconds - track.beat_offset) * track.bpm / 60.0
+}
+
+pub fn seconds_at(track: &Track, beat: f64) -> f64 {
+    track.beat_offset + beat * 60.0 / track.bpm
+}
+
+/// Where the song ends on its own grid.
+pub fn end_beat(track: &Track) -> f64 {
+    beat_at(track, track.duration)
+}
+
+/// Three decimals are plenty for a model.
+fn tidy(v: &mut Value) {
+    match v {
+        Value::Number(n) if n.is_f64() => *v = json!((n.as_f64().unwrap_or(0.0) * 1000.0).round() / 1000.0),
+        Value::Array(a) => a.iter_mut().for_each(tidy),
+        Value::Object(o) => o.values_mut().for_each(tidy),
+        _ => {}
+    }
+}
+
+/// Every setting of a deck, its song and the time left.
+fn deck(app: &App, i: &Inner, d: &DeckState) -> Value {
+    let mut v = json!(d);
+    v["track"] = Value::Null;
+    if let Some(t) = &d.track {
+        let end = (d.duration - t.beat_offset) * t.bpm / 60.0;
+        let left = (d.duration - d.position).max(0.0);
+        v["track"] = app.library.get(&t.id).map_or(Value::Null, |t| songs::json(&t, i.played.contains(&t.id)));
+        v["seconds_left"] = json!(left / (1.0 + d.tempo as f64 / 100.0).max(0.01));
+        v["beats_left"] = json!((end - d.beat).max(0.0));
+        v["end_beat"] = json!(end);
+    }
+    v
+}
+
+/// Everything the models may know about the current moment. `shown` holds the transitions whose
+/// full plan main has already seen this turn. The child gets `None` and sees no plans.
+pub fn view(app: &App, shown: Option<&mut Vec<u64>>) -> Value {
+    let s = app.engine.lock().peek();
+    let i = app.agent.inner.lock();
+    let on = |id: DeckId| &s.decks[id.index()];
+    let user_load = i
+        .user_load
+        .as_ref()
+        .filter(|(d, id)| !on(*d).playing && on(*d).track.as_ref().is_some_and(|t| t.id == *id));
+    let mut transitions: Vec<_> =
+        i.queue.iter().map(|p| p.json(on(p.from).beat >= p.plan.start_beat)).collect();
+    if let (Some(shown), Some(p)) = (shown, i.queue.first()) {
+        if !p.armed && !shown.contains(&p.id) {
+            shown.push(p.id);
+            transitions[0]["plan"] = json!(p.plan);
+        }
+    }
+    let scheduled = s.scheduled.iter().take(MAX_SCHEDULED).map(|c| {
+        json!({
+            "id": c.id,
+            "label": c.label.as_deref().map(|l| clip(l, 60)),
+            "trigger": c.trigger,
+            "command": json!(c.command)["type"],
+        })
+    });
+    let mut v = json!({
+        "decks": { "a": deck(app, &i, on(DeckId::A)), "b": deck(app, &i, on(DeckId::B)) },
+        "mixer": {
+            "crossfader": s.crossfader,
+            "master_volume": s.master_volume,
+            "master_level": s.master_level,
+            "master_deck": s.master_deck,
+            "quantize": s.quantize,
+            "auto_mix": s.mix,
+        },
+        "ramps": s.ramps.iter().take(MAX_RAMPS).collect::<Vec<_>>(),
+        "ramps_total": s.ramps.len(),
+        "scheduled": scheduled.collect::<Vec<_>>(),
+        "scheduled_total": s.scheduled.len(),
+        "user_loaded_track_id": user_load.map(|(_, id)| id),
+        "transitions": transitions,
+    });
+    tidy(&mut v);
+    v
+}

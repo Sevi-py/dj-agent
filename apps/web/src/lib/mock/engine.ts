@@ -14,6 +14,7 @@ import type {
   ServerMessage,
   Track,
 } from '../protocol'
+import { MockAgent } from './agent'
 import { mockJob, mockTrackFromFile, mockTracks, mockWaveform } from './data'
 
 interface Ramp {
@@ -71,6 +72,10 @@ function shape(curve: string, t: number): number {
 }
 
 export class MockEngine {
+  readonly agent = new MockAgent(
+    (agent) => this.emit({ type: 'agent', agent }),
+    () => this.state.decks.find((d) => d.playing)?.beat ?? 0,
+  )
   private listeners = new Set<(msg: ServerMessage) => void>()
   private tracks: Track[] = mockTracks()
   private jobs: Job[] = []
@@ -117,6 +122,7 @@ export class MockEngine {
     fn({ type: 'library', tracks: this.tracks })
     fn({ type: 'jobs', jobs: this.jobs })
     fn({ type: 'state', state: this.snapshot() })
+    fn({ type: 'agent', agent: this.agent.snapshot() })
     fn({ type: 'log', level: 'info', message: 'Mock engine started', ts: Date.now() })
     if (this.timer === null) {
       this.last = performance.now()
@@ -346,6 +352,13 @@ export class MockEngine {
         break
       case 'cancel_ramps': this.ramps = cmd.param ? this.ramps.filter((r) => !sameParam(r.param, cmd.param as Param)) : []; break
       case 'toggle_stem': { const d = this.deck(cmd.deck); d.stems[cmd.stem] = d.stems[cmd.stem] > 0.01 ? 0 : 1; break }
+      case 'reset_channel': {
+        const d = this.deck(cmd.deck)
+        const { volume, trim, eq, filter, stems, echo } = emptyDeck(cmd.deck)
+        this.ramps = this.ramps.filter(({ param: p }) => !('deck' in p) || p.deck !== cmd.deck || p.kind === 'tempo')
+        Object.assign(d, { volume, trim, eq, filter, stems, echo: { ...echo, feedback: 0.55 } })
+        break
+      }
       case 'set_quantize': s.quantize = cmd.enabled; break
       case 'schedule': this.log('info', `Scheduled: ${cmd.label ?? cmd.command.type}`); return { ok: true, scheduled_id: 1 }
       case 'unschedule': break

@@ -41,6 +41,7 @@ export const SHORTCUTS: { group: string; items: ShortcutDef[] }[] = [
   {
     group: 'View',
     items: [
+      { keys: ['T'], label: 'Talk to the AI DJ (Esc: back to the decks)' },
       { keys: ['+', '−'], label: 'Zoom waveforms' },
       { keys: ['?'], label: 'Show this help' },
     ],
@@ -114,6 +115,7 @@ export function useKeyboardShortcuts(): void {
             case 'z': send({ type: 'set_param', param: { kind: 'crossfader' }, value: -1 }); break
             case 'x': send({ type: 'set_param', param: { kind: 'crossfader' }, value: 0 }); break
             case 'c': send({ type: 'set_param', param: { kind: 'crossfader' }, value: 1 }); break
+            case 't': ui.openChat(); break
             default: return
           }
         }

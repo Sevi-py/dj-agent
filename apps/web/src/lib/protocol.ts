@@ -1,5 +1,5 @@
 // Mirror of crates/dj-core/src/{protocol,library}.rs. Keep in sync.
-// Every UI action is a `Command`; the AI agent will later send the very same commands.
+// Every UI action is a `Command`; the AI agent sends the very same commands.
 
 export type DeckId = 'a' | 'b'
 export type Stem = 'vocals' | 'drums' | 'inst'
@@ -63,6 +63,7 @@ export type Command =
   | { type: 'ramp'; param: Param; to: number; duration: Duration; curve?: Curve }
   | { type: 'cancel_ramps'; param?: Param }
   | { type: 'toggle_stem'; deck: DeckId; stem: Stem }
+  | { type: 'reset_channel'; deck: DeckId }
   | { type: 'set_quantize'; enabled: boolean }
   | { type: 'schedule'; trigger: Trigger; command: Command; label?: string }
   | { type: 'unschedule'; id?: number }
@@ -161,6 +162,7 @@ export interface Track {
   id: string
   title: string
   artist: string | null
+  genre?: string | null
   file_name: string
   duration: number
   bpm: number
@@ -204,6 +206,31 @@ export interface StemBackendInfo {
   drum_model: string
 }
 
+export interface AgentMessage {
+  id: number
+  role: 'user' | 'assistant'
+  text: string
+}
+
+export interface AgentTransition {
+  title: string
+  idea: string
+  start_beat: number
+}
+
+/** A full, bounded snapshot. Sent on connect and on every change, including partial replies. */
+export interface AgentState {
+  /** Continuous mode: the agent keeps mixing without being asked. */
+  enabled: boolean
+  configured: boolean
+  status: string
+  messages: AgentMessage[]
+  queue: AgentTransition[]
+  error: string | null
+}
+
+export type AgentRequest = { message: string } | { enabled: boolean }
+
 export type LogLevel = 'info' | 'warn' | 'error'
 
 export type ServerMessage =
@@ -212,5 +239,6 @@ export type ServerMessage =
   | { type: 'jobs'; jobs: Job[] }
   | { type: 'log'; level: LogLevel; message: string; ts: number }
   | { type: 'ack'; id: string; result: CommandResult }
+  | { type: 'agent'; agent: AgentState }
 
 export type ClientMessage = { type: 'command'; id?: string; command: Command }

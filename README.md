@@ -3,8 +3,8 @@
 # DJ Agent
 
 A two-deck virtual DJ setup with a real-time audio engine in Rust and a TanStack web UI.
-Every control goes through one typed command API, so an AI agent can play the same decks
-a human does. Auto DJ plans and performs transitions locally in the audio engine.
+Chat with an AI DJ during playback or operate the decks manually. The local audio engine
+validates and performs each handoff on its own beat clock.
 
 - **Engine** (`crates/dj-core`): key lock, 3-band kill EQ, filter, beat-synced echo, loops, hot cues,
   beat jump, tempo + phase sync, stems, parameter ramps and beat-accurate scheduled commands.
@@ -17,6 +17,8 @@ a human does. Auto DJ plans and performs transitions locally in the audio engine
 
 Needs Rust, CMake (for the bundled audio encoder), [Bun](https://bun.sh) and, on Linux, the ALSA headers
 (`alsa-lib-devel` on Fedora, `libasound2-dev` on Debian/Ubuntu).
+On systems where CMake puts the bundled encoder in `lib64`, install the Opus
+development package (`opus-devel` on Fedora or `libopus-dev` on Debian/Ubuntu) for pkg-config.
 
 ```bash
 cd apps/web && bun install && bun run build && cd ../..
@@ -30,9 +32,23 @@ If audio crackles while the machine is busy, add `--features realtime` (on Linux
 
 For frontend work, keep the server running and use `bun run dev` in `apps/web` (port 5173).
 
-### Auto DJ
+### Continuous AI DJ
 
-Load a song on each deck, raise both channel faders and play one song. Open **Auto DJ**
+Set `OPENROUTER_API_KEY` in the server environment and install FFmpeg with libmp3lame.
+Load and play one song. The **Chat** tab opens by default. **Continuous** starts on,
+chooses songs and plans up to two transitions ahead. Send a message at any time to
+steer the set. Moving a control interrupts planning. Disable Continuous for manual mixing.
+
+The [resident DJ](prompts/main.md) uses metadata and live deck state. A separate
+[transition designer](prompts/transition.md) listens to the full recordings to choose
+the idea and points. Only the designer sends music to OpenRouter, limited to the assigned
+pair and any other playing track. AI planning currently supports songs up to ten minutes.
+Both roles use GPT-6.3 Astra at medium effort. Review [tools and limits](docs/AGENT_TOOLS.md)
+before enabling paid requests. Without a key, local mixing remains available.
+
+### Local Auto DJ
+
+Load a song on each deck, raise both channel faders and play one song. Open **Mix & activity**
 and choose **Mix now** for the next bar or **At outro** to wait until near the end.
 Leave the incoming deck at its initial position for automatic intro selection, or
 move it to a preferred cue. Auto DJ snaps that position to the nearest beat.
@@ -75,6 +91,10 @@ See [docs/STEMS.md](docs/STEMS.md).
 | `DJ_HOST` / `DJ_PORT` | `127.0.0.1` / `7878` | Address to listen on. There is no login, so don't expose it publicly as is. |
 | `DJ_LIBRARY_DIR` / `DJ_DATA_DIR` | `library` / `data` | Music folder; cache for analysis and stems |
 | `DJ_ALLOWED_ORIGINS` | | Extra web origins that may control the engine, comma-separated |
+| `OPENROUTER_API_KEY` | unset | Server only. Enables paid chat and continuous DJ requests |
+| `DJ_AGENT_REQUESTS_PER_HOUR` | 80 | Process-wide rolling limit. Set 0 to block calls |
+| `DJ_AGENT_MAX_OUTPUT_TOKENS` | 6000 | Per request, including reasoning |
+| `DJ_AGENT_TIMEOUT_SECS` | 300 | Per request |
 | `DJ_COLAB_GPU` | `T4` | More stem options in [docs/STEMS.md](docs/STEMS.md) |
 
 Click **Listen here** to hear the live master mix in your browser. **Mute here** stops only that browser’s stream. The server also plays through its own output device, which you can mute independently. The UI can be hosted elsewhere and pointed at it with
@@ -83,8 +103,10 @@ Click **Listen here** to hear the live master mix in your browser. **Mute here**
 ## Test
 
 ```bash
-cargo test --release
-cd apps/web && bun run build && bun run lint
+cargo test --workspace -j 1
+cargo build -j 1 -p dj-server
+python3 scripts/test_dj_loop.py  # offline, synthetic songs, needs FFmpeg
+cd apps/web && bun test && bun run build && bun run lint
 ```
 
 `GRID=1 cargo run --release -p dj-core --example analyze -- library/*` prints the BPM of each track and how

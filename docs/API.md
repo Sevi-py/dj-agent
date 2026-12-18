@@ -9,6 +9,8 @@ Types live in `crates/dj-core/src/protocol.rs` + `library.rs` and are mirrored i
 | Method | Path | Body / Result |
 | --- | --- | --- |
 | GET | `/api/health` | `{ ok: true }` |
+| GET | `/api/agent` | Chat, queue, status, enabled, configured and error |
+| POST | `/api/agent` | `{"message":"…"}` or `{"enabled":true}` → updated agent snapshot |
 | GET | `/api/state` | `EngineState` |
 | POST | `/api/command` | `Command` → `CommandResult` |
 | POST | `/api/commands` | `Command[]` → `CommandResult[]` (applied in order) |
@@ -26,6 +28,7 @@ Types live in `crates/dj-core/src/protocol.rs` + `library.rs` and are mirrored i
 
 Server → client (`ServerMessage`):
 
+- `{ "type": "agent", "agent": AgentState }` on connect and changes, including streamed replies
 - `{ "type": "state", "state": EngineState }` about 30× per second
 - `{ "type": "library", "tracks": Track[] }` on connect and on change
 - `{ "type": "jobs", "jobs": Job[] }` on connect and on change

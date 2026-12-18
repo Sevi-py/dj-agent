@@ -23,6 +23,7 @@
     "lucide-react": "^1.94.0",
     "react": "^19",
     "react-dom": "^19",
+    "streamdown": "^2.8.3",
     "tailwind-merge": "^3.7.3",
     "zustand": "^5.1.0"
   },

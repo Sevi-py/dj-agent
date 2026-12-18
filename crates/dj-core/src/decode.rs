@@ -7,7 +7,7 @@ use anyhow::{anyhow, Context, Result};
 use symphonia::core::codecs::audio::AudioDecoderOptions;
 use symphonia::core::errors::Error as SymError;
 use symphonia::core::formats::probe::Hint;
-use symphonia::core::formats::{FormatOptions, TrackType};
+use symphonia::core::formats::{FormatOptions, FormatReader, TrackType};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::{MetadataOptions, StandardTag};
 
@@ -34,8 +34,7 @@ impl DecodedAudio {
     }
 }
 
-/// Decode any supported file (mp3, flac, wav, ogg, m4a/aac, aiff...) to interleaved stereo f32.
-pub fn decode_file(path: &Path) -> Result<DecodedAudio> {
+fn probe(path: &Path) -> Result<Box<dyn FormatReader>> {
     let file = File::open(path).with_context(|| format!("open {}", path.display()))?;
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
     let mut hint = Hint::new();
@@ -43,10 +42,25 @@ pub fn decode_file(path: &Path) -> Result<DecodedAudio> {
         hint.with_extension(ext);
     }
 
-    let mut format = symphonia::default::get_probe()
+    symphonia::default::get_probe()
         .probe(&hint, mss, FormatOptions::default(), MetadataOptions::default())
-        .with_context(|| format!("unsupported audio format: {}", path.display()))?;
+        .with_context(|| format!("unsupported audio format: {}", path.display()))
+}
 
+/// Read only the tags so existing analysis caches can be upgraded without re-decoding.
+pub fn genre(path: &Path) -> Result<Option<String>> {
+    let mut format = probe(path)?;
+    Ok(format.metadata().skip_to_latest().and_then(|rev| {
+        rev.media.tags.iter().find_map(|tag| match &tag.std {
+            Some(StandardTag::Genre(v)) if !v.trim().is_empty() => Some(v.trim().to_owned()),
+            _ => None,
+        })
+    }))
+}
+
+/// Decode any supported file (mp3, flac, wav, ogg, m4a/aac, aiff...) to interleaved stereo f32.
+pub fn decode_file(path: &Path) -> Result<DecodedAudio> {
+    let mut format = probe(path)?;
     let (mut title, mut artist) = (None, None);
     if let Some(rev) = format.metadata().skip_to_latest() {
         for tag in &rev.media.tags {

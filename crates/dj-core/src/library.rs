@@ -21,6 +21,8 @@ pub struct Track {
     pub id: String,
     pub title: String,
     pub artist: Option<String>,
+    #[serde(default)]
+    pub genre: Option<String>,
     pub file_name: String,
     pub duration: f64,
     pub bpm: f64,

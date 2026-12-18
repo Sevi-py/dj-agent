@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 pub const AUDIO_EXTENSIONS: &[&str] = &["mp3", "flac", "wav", "ogg", "m4a", "aac", "aif", "aiff", "opus", "mp4"];
 
 /// Bump when the analysis algorithm changes so cached results are recomputed.
-const ANALYSIS_VERSION: u32 = 4;
+const ANALYSIS_VERSION: u32 = 5;
 
 #[derive(Serialize, Deserialize)]
 struct CachedAnalysis {
@@ -115,9 +115,16 @@ impl Library {
             let cached = std::fs::read(self.analysis_path(&id))
                 .ok()
                 .and_then(|b| serde_json::from_slice::<CachedAnalysis>(&b).ok())
-                .filter(|c| c.version == ANALYSIS_VERSION && c.file_size == size && self.waveform_path(&id).exists());
+                .filter(|c| matches!(c.version, 4 | ANALYSIS_VERSION) && c.file_size == size && self.waveform_path(&id).exists());
             let mut track = match cached {
-                Some(c) => c.track,
+                Some(mut c) => {
+                    if c.version == 4 {
+                        c.track.genre = dj_core::decode::genre(&path).ok().flatten();
+                        c.version = ANALYSIS_VERSION;
+                        let _ = write_json(&self.analysis_path(&id), &c);
+                    }
+                    c.track
+                }
                 None => {
                     pending.push(id.clone());
                     let stem = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
@@ -126,6 +133,7 @@ impl Library {
                         id: id.clone(),
                         title,
                         artist,
+                        genre: None,
                         file_name: path.file_name().unwrap().to_string_lossy().to_string(),
                         duration: 0.0,
                         bpm: 0.0,
@@ -202,6 +210,7 @@ impl Library {
             // ID3v2.3 separates multiple artists with slashes.
             track.artist = Some(a.split('/').map(str::trim).collect::<Vec<_>>().join(", "));
         }
+        track.genre = dj_core::decode::genre(&path).ok().flatten();
         track.duration = audio.duration();
         track.bpm = analysis.bpm;
         track.beat_offset = analysis.beat_offset;

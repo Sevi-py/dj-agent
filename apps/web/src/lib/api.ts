@@ -3,7 +3,7 @@
 import { apiUrl, MOCK_MODE } from './config'
 import { mockStemBackend, mockWaveform } from './mock/data'
 import { mockEngine } from './mock/engine'
-import type { Command, CommandResult, Job, StemBackendInfo, Track, Waveform } from './protocol'
+import type { AgentRequest, AgentState, Command, CommandResult, Job, StemBackendInfo, Track, Waveform } from './protocol'
 
 export class ApiError extends Error {
   readonly status: number
@@ -13,13 +13,23 @@ export class ApiError extends Error {
   }
 }
 
+/** Engine errors are plain text or `{ "error": "..." }`. */
+function errorText(body: string): string {
+  try {
+    const error = (JSON.parse(body) as { error?: unknown } | null)?.error
+    return typeof error === 'string' && error ? error : body
+  } catch {
+    return body
+  }
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(apiUrl(path), init)
   if (!res.ok) {
     let msg = `${res.status} ${res.statusText}`
     try {
       const text = await res.text()
-      if (text) msg = text
+      if (text) msg = errorText(text)
     } catch {
       /* ignore */
     }
@@ -70,5 +80,9 @@ export const api = {
   command(cmd: Command): Promise<CommandResult> {
     if (MOCK_MODE) return Promise.resolve(mockEngine().apply(cmd))
     return request('/api/command', json(cmd))
+  },
+  agent(body: AgentRequest): Promise<AgentState> {
+    if (MOCK_MODE) return delay(body).then((b) => mockEngine().agent.request(b))
+    return request('/api/agent', { ...json(body), signal: AbortSignal.timeout(15_000) })
   },
 }

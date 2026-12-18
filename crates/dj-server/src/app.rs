@@ -1,5 +1,5 @@
-//! The controller: the single place where commands are executed, whether they come
-//! from the UI (WebSocket), HTTP, a scheduled trigger or, later, an AI agent.
+//! Manual commands, scheduled actions and track preparation. The AI conductor
+//! uses the same decoder and installs validated performances under the engine lock.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -8,29 +8,52 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result};
 use dj_core::buffer::{PcmBuffer, StemBuffers, TrackBuffers};
 use dj_core::decode::{decode_file, resample};
-use dj_core::library::{Job, JobStatus, LogLevel, ServerMessage, StemStatus};
+use dj_core::library::{Job, JobStatus, LogLevel, ServerMessage, StemStatus, Track};
 use dj_core::output::SharedEngine;
 use dj_core::protocol::{Command, CommandResult, DeckId, DeckTrack};
 use dj_core::EngineEvent;
 use parking_lot::Mutex;
 use tokio::sync::{broadcast, Semaphore};
 
+use crate::agent::Agent;
 use crate::library::Library;
 use crate::stems::{self, StemPaths, StemService};
 
 const STATE_HZ: u64 = 30;
 const MAX_JOBS: usize = 50;
 
+/// A track decoded off the engine lock, ready to install.
+pub struct Prepared {
+    pub info: DeckTrack,
+    pub buffers: Arc<TrackBuffers>,
+    pub stems: Option<Arc<StemBuffers>>,
+}
+
+pub fn deck_track(t: &Track) -> DeckTrack {
+    DeckTrack {
+        id: t.id.clone(),
+        title: t.title.clone(),
+        artist: t.artist.clone(),
+        duration: t.duration,
+        bpm: t.bpm,
+        beat_offset: t.beat_offset,
+        key: t.key.clone(),
+        camelot: t.camelot.clone(),
+    }
+}
+
 pub struct App {
     pub engine: SharedEngine,
     pub audio: broadcast::Sender<axum::body::Bytes>,
     pub library: Arc<Library>,
     pub stems: Arc<StemService>,
+    pub agent: Agent,
     /// Pre-serialized `ServerMessage`s fanned out to every WebSocket client.
     pub tx: broadcast::Sender<Arc<str>>,
     jobs: Mutex<Vec<Job>>,
     next_job: AtomicU64,
     /// Guards against a slow load finishing after a newer one on the same deck.
+    /// Changed and checked only with the engine locked.
     load_generation: [AtomicU64; 2],
     analysis_slots: Arc<Semaphore>,
 }
@@ -49,6 +72,7 @@ impl App {
             audio: broadcast::channel(256).0,
             library,
             stems,
+            agent: Agent::new(tx.clone()),
             tx,
             jobs: Mutex::new(Vec::new()),
             next_job: AtomicU64::new(1),
@@ -131,7 +155,9 @@ impl App {
     // ------------------------------------------------------------ commands
 
     /// Execute any command. Must be called from within the tokio runtime.
+    /// The AI DJ doesn't come through here, so this also tells it that someone else is at the decks.
     pub fn execute(self: &Arc<Self>, cmd: Command) -> CommandResult {
+        self.agent.manual(&cmd);
         match cmd {
             Command::Load { deck, track_id } => match self.start_load(deck, track_id) {
                 Ok(()) => CommandResult::ok(),
@@ -143,32 +169,41 @@ impl App {
 
     fn start_load(self: &Arc<Self>, deck: DeckId, track_id: String) -> Result<()> {
         self.library.get(&track_id).with_context(|| format!("unknown track '{track_id}'"))?;
-        {
+        let generation = {
             let mut e = self.engine.lock();
             if e.deck(deck).playing {
                 anyhow::bail!("deck {deck:?} is playing; pause it before loading a new track");
             }
             e.set_loading(deck, true);
-        }
-        let generation = self.load_generation[deck.index()].fetch_add(1, Ordering::SeqCst) + 1;
+            self.claim_deck(deck)
+        };
         let app = self.clone();
         tokio::task::spawn_blocking(move || {
             let result = app.load_blocking(deck, &track_id, generation);
-            if app.is_current(deck, generation) {
-                app.engine.lock().set_loading(deck, false);
-                if let Err(e) = result {
-                    app.log(LogLevel::Error, format!("Loading failed: {e:#}"));
+            {
+                let mut e = app.engine.lock();
+                if app.load_generation(deck) != generation {
+                    return;
                 }
+                e.set_loading(deck, false);
+            }
+            if let Err(e) = result {
+                app.log(LogLevel::Error, format!("Loading failed: {e:#}"));
             }
         });
         Ok(())
     }
 
-    fn is_current(&self, deck: DeckId, generation: u64) -> bool {
-        self.load_generation[deck.index()].load(Ordering::SeqCst) == generation
+    pub fn load_generation(&self, deck: DeckId) -> u64 {
+        self.load_generation[deck.index()].load(Ordering::SeqCst)
     }
 
-    fn load_blocking(self: &Arc<Self>, deck: DeckId, track_id: &str, generation: u64) -> Result<()> {
+    /// Make every load still running for this deck stale. Call with the engine locked.
+    pub fn claim_deck(&self, deck: DeckId) -> u64 {
+        self.load_generation[deck.index()].fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    fn decode_main(&self, track_id: &str) -> Result<(DeckTrack, Arc<TrackBuffers>)> {
         let mut track = self.library.get(track_id).context("unknown track")?;
         if !track.analyzed {
             track = self.library.analyze_blocking(track_id)?;
@@ -176,32 +211,38 @@ impl App {
         }
         let path = self.library.path(track_id).context("missing file")?;
         let sr = self.engine.lock().sample_rate();
-        let buffers = Arc::new(TrackBuffers { sample_rate: sr, main: decode_pcm(&path, sr)? });
-        let info = DeckTrack {
-            id: track.id.clone(),
-            title: track.title.clone(),
-            artist: track.artist.clone(),
-            duration: track.duration,
-            bpm: track.bpm,
-            beat_offset: track.beat_offset,
-            key: track.key.clone(),
-            camelot: track.camelot.clone(),
-        };
-        if !self.is_current(deck, generation) {
-            return Ok(());
-        }
+        Ok((deck_track(&track), Arc::new(TrackBuffers { sample_rate: sr, main: decode_pcm(&path, sr)? })))
+    }
+
+    fn decode_existing_stems(&self, track_id: &str) -> Result<Option<Arc<StemBuffers>>> {
+        let Some(paths) = stems::existing_stems(&self.library.stems_dir(), track_id) else { return Ok(None) };
+        let sr = self.engine.lock().sample_rate();
+        Ok(Some(Arc::new(decode_stems(&paths, sr)?)))
+    }
+
+    /// Decode a track and its stems without touching a deck.
+    pub fn prepare_blocking(&self, track_id: &str) -> Result<Prepared> {
+        let (info, buffers) = self.decode_main(track_id)?;
+        Ok(Prepared { info, buffers, stems: self.decode_existing_stems(track_id)? })
+    }
+
+    fn load_blocking(self: &Arc<Self>, deck: DeckId, track_id: &str, generation: u64) -> Result<()> {
+        let (info, buffers) = self.decode_main(track_id)?;
+        let title = info.title.clone();
         let old = {
             let mut e = self.engine.lock();
+            if self.load_generation(deck) != generation {
+                return Ok(());
+            }
             if e.deck(deck).playing {
                 anyhow::bail!("deck {deck:?} started playing while loading");
             }
             e.install_track(deck, info, buffers, None)
         };
         drop(old); // free big buffers outside the audio lock
-        self.log(LogLevel::Info, format!("Loaded \"{}\" on deck {deck:?}", track.title));
+        self.log(LogLevel::Info, format!("Loaded \"{title}\" on deck {deck:?}"));
 
-        if let Some(paths) = stems::existing_stems(&self.library.stems_dir(), track_id) {
-            let stems = Arc::new(decode_stems(&paths, sr)?);
+        if let Some(stems) = self.decode_existing_stems(track_id)? {
             self.engine.lock().install_stems(deck, track_id, stems);
         }
         Ok(())

@@ -9,6 +9,7 @@ pub mod dsp;
 pub mod engine;
 pub mod library;
 pub mod output;
+pub mod performance;
 pub mod protocol;
 pub mod stretch;
 

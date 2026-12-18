@@ -1,10 +1,11 @@
-import { Bot, ChevronRight, Keyboard, MousePointer2, Server, Sparkles, Trash2 } from 'lucide-react'
-import { useEffect, useRef } from 'react'
+import { Bot, ChevronRight, Keyboard, MousePointer2, Server, Sparkles, Trash2, X } from 'lucide-react'
+import { useEffect, useRef, type KeyboardEvent } from 'react'
 import { sendCommand } from '@/lib/commands'
 import { Button } from '@/components/ui/button'
 import { clearActivity, useEngine, type ActivityEntry, type ActivitySource } from '@/lib/store'
-import { useUi } from '@/lib/ui-store'
+import { useUi, type AgentView } from '@/lib/ui-store'
 import { cn } from '@/lib/utils'
+import { AgentChat } from './agent-chat'
 
 const SOURCE_ICON: Record<ActivitySource, typeof Bot> = {
   ui: MousePointer2,
@@ -13,23 +14,80 @@ const SOURCE_ICON: Record<ActivitySource, typeof Bot> = {
   engine: Server,
 }
 
+const VIEWS: { id: AgentView; label: string }[] = [
+  { id: 'chat', label: 'Chat' },
+  { id: 'mix', label: 'Mix & activity' },
+]
+
 export function AgentPanel() {
   const open = useUi((s) => s.agentPanelOpen)
   const toggle = useUi((s) => s.toggleAgentPanel)
+  const view = useUi((s) => s.agentView)
   if (!open) return null
   return (
-    <aside className="flex w-[300px] shrink-0 flex-col border-l border-line bg-panel/60 2xl:w-[340px]">
-      <div className="flex h-10 items-center justify-between border-b border-line px-3">
-        <div className="flex items-center gap-2 text-xs font-semibold">
-          <Sparkles className="size-3.5 text-master" /> Auto DJ
-        </div>
-        <Button variant="ghost" size="icon-xs" onClick={toggle} aria-label="Collapse agent panel">
-          <ChevronRight className="size-3.5" />
+    <aside
+      aria-label="AI DJ"
+      className="flex min-h-0 w-[320px] shrink-0 flex-col border-l border-line bg-panel/60 max-md:absolute max-md:inset-0 max-md:z-30 max-md:w-full max-md:border-l-0 max-md:bg-panel min-[1440px]:w-[360px] 2xl:w-[400px]"
+    >
+      <div className="flex h-11 shrink-0 items-center gap-2 border-b border-line pr-2 pl-3">
+        <Sparkles className="size-3.5 text-master" />
+        <ViewTabs />
+        <Button variant="ghost" size="icon-sm" className="ml-auto max-md:size-9" onClick={toggle} aria-label="Close AI DJ panel">
+          <ChevronRight className="size-4 max-md:hidden" />
+          <X className="size-4 md:hidden" />
         </Button>
       </div>
-      <MixControls />
-      <ActivityLog className="min-h-0 flex-1" />
+      <div role="tabpanel" id="agent-view" aria-labelledby={`agent-tab-${view}`} className="flex min-h-0 flex-1 flex-col">
+        {view === 'chat' ? (
+          <AgentChat />
+        ) : (
+          <>
+            <MixControls />
+            <ActivityLog className="min-h-0 flex-1" />
+          </>
+        )}
+      </div>
     </aside>
+  )
+}
+
+function ViewTabs() {
+  const view = useUi((s) => s.agentView)
+  const setView = useUi((s) => s.setAgentView)
+  const mixing = useEngine((s) => !!s.state?.mix)
+  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    const i = VIEWS.findIndex((v) => v.id === view)
+    const next = { ArrowLeft: i - 1, ArrowRight: i + 1, Home: 0, End: VIEWS.length - 1 }[e.key]
+    if (next === undefined) return
+    // Arrow keys nudge the decks everywhere else.
+    e.preventDefault()
+    e.stopPropagation()
+    const target = VIEWS[(next + VIEWS.length) % VIEWS.length].id
+    setView(target)
+    document.getElementById(`agent-tab-${target}`)?.focus()
+  }
+  return (
+    <div role="tablist" aria-label="AI DJ views" onKeyDown={onKeyDown} className="flex h-full gap-1">
+      {VIEWS.map((v) => (
+        <button
+          key={v.id}
+          type="button"
+          role="tab"
+          id={`agent-tab-${v.id}`}
+          aria-selected={view === v.id}
+          aria-controls="agent-view"
+          tabIndex={view === v.id ? 0 : -1}
+          onClick={() => setView(v.id)}
+          className={cn(
+            'flex items-center gap-1.5 border-b-2 border-transparent px-2 pt-0.5 text-xs font-semibold text-muted hover:text-fg focus-visible:-outline-offset-2',
+            view === v.id && 'border-master text-fg',
+          )}
+        >
+          {v.label}
+          {v.id === 'mix' && mixing && <span className="size-1.5 rounded-full bg-master" title="Mix in progress" />}
+        </button>
+      ))}
+    </div>
   )
 }
 

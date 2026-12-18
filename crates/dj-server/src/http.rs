@@ -18,6 +18,7 @@ use tower_http::compression::CompressionLayer;
 use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 use tower_http::services::{ServeDir, ServeFile};
 
+use crate::agent::AgentState;
 use crate::app::App;
 
 const MAX_UPLOAD: usize = 300 * 1024 * 1024;
@@ -52,6 +53,7 @@ pub fn router(app: Arc<App>, web_dist: Option<PathBuf>) -> Router {
         .route("/command", post(command))
         .route("/commands", post(commands))
         .route("/schema", get(schema))
+        .route("/agent", get(agent_state).post(agent))
         .route("/tracks", get(tracks))
         .route("/tracks/upload", post(upload).layer(DefaultBodyLimit::max(MAX_UPLOAD)))
         .route("/tracks/{id}/waveform", get(waveform))
@@ -115,6 +117,26 @@ async fn command(State(app): State<Arc<App>>, Json(cmd): Json<Command>) -> Json<
 
 async fn commands(State(app): State<Arc<App>>, Json(cmds): Json<Vec<Command>>) -> Json<Vec<CommandResult>> {
     Json(cmds.into_iter().map(|c| app.execute(c)).collect())
+}
+
+async fn agent_state(State(app): State<Arc<App>>) -> Json<AgentState> {
+    Json(app.agent.state())
+}
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum AgentRequest {
+    Message { message: String },
+    Enabled { enabled: bool },
+}
+
+async fn agent(State(app): State<Arc<App>>, body: axum::body::Bytes) -> Result<Json<AgentState>, ApiError> {
+    let request = serde_json::from_slice(&body)
+        .map_err(|_| bad_request("expected {\"message\": string} or {\"enabled\": boolean}"))?;
+    match request {
+        AgentRequest::Message { message } => app.agent.message(&message).map(Json).map_err(bad_request),
+        AgentRequest::Enabled { enabled } => Ok(Json(app.agent.set_enabled(&app, enabled))),
+    }
 }
 
 async fn schema() -> Json<serde_json::Value> {
@@ -233,11 +255,11 @@ async fn client(app: Arc<App>, socket: WebSocket) {
     let (direct_tx, mut direct_rx) = mpsc::unbounded_channel::<String>();
 
     let hello = [
-        ServerMessage::Library { tracks: app.library.tracks() },
-        ServerMessage::Jobs { jobs: app.jobs() },
+        serde_json::to_string(&ServerMessage::Library { tracks: app.library.tracks() }),
+        serde_json::to_string(&ServerMessage::Jobs { jobs: app.jobs() }),
+        Ok(app.agent.frame()),
     ];
-    for msg in hello {
-        let Ok(json) = serde_json::to_string(&msg) else { continue };
+    for json in hello.into_iter().flatten() {
         if sink.send(Message::Text(json.into())).await.is_err() {
             return;
         }

@@ -235,6 +235,10 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         param: Option<Param>,
     },
+    /// Put a channel back to neutral: volume 1, trim/EQ/filter 0, all stems 1, echo off
+    /// (feedback 0.55, 3/4 beat) and cancel ramps on those. Doesn't touch playback,
+    /// tempo, sync, loops, cues, keylock or the crossfader.
+    ResetChannel { deck: DeckId },
     /// Toggle a stem on/off (shortcut for setting its level to 0 or 1).
     ToggleStem { deck: DeckId, stem: Stem },
     /// Snap cue/loop/hot-cue actions to the beatgrid.

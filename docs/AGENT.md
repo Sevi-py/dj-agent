@@ -1,4 +1,6 @@
-# Auto DJ and agent controls
+# Local Auto DJ and manual controls
+
+For the streaming chat and two-song queue see [AI DJ tools](AGENT_TOOLS.md).
 
 Send `{"type":"auto_mix","outro":false}` with both decks loaded and exactly one playing.
 Set `outro` to true to wait for the outgoing song’s ending. Exit active loops and
@@ -12,8 +14,7 @@ without interrupting a transition.
 
 ## Building additional controls
 
-**Act.** `App::execute(Command)` in `crates/dj-server/src/app.rs` is the only way anything changes, for the UI
-and the agent alike. Over the network that is `POST /api/command`, `/api/commands` (a list, in order) or the
+**Act.** `App::execute(Command)` in `crates/dj-server/src/app.rs` handles manual controls. The AI DJ arms validated [performances](PERFORMANCE.md) separately. Over the network that is `POST /api/command`, `/api/commands` (a list, in order) or the
 WebSocket. `GET /api/schema` returns the JSON Schema of every command, with descriptions and value ranges, to
 build tool definitions from. Failed commands return `{ ok: false, error }` with a message a model can act on.
 
@@ -48,5 +49,5 @@ Loading runs in the background. Once `decks[1].loading` is false:
 ]
 ```
 
-**Show.** The collapsible panel on the right of the UI (`apps/web/src/components/agent`) logs all commands.
-UI code should send the agent's commands with `sendCommand(cmd, { source: 'agent' })`.
+Open **Mix & activity** to see local Auto DJ controls and manual command history.
+The **Chat** tab shows the continuous DJ’s queue and streamed replies.

@@ -2,6 +2,7 @@
 // or the in-browser mock engine. Incoming messages fan out to the zustand store (state,
 // activity log) and the TanStack Query cache (library, jobs).
 
+import { receiveAgent, resetAgentLink } from './agent'
 import { MOCK_MODE, wsUrl } from './config'
 import { mockEngine } from './mock/engine'
 import type { ClientMessage, Command, CommandResult, ServerMessage } from './protocol'
@@ -69,6 +70,7 @@ class EngineConnection {
     this.ws = ws
     ws.onopen = () => {
       this.attempt = 0
+      resetAgentLink()
       setConnection('open')
       void queryClient.invalidateQueries({ queryKey: queryKeys.tracks })
       void queryClient.invalidateQueries({ queryKey: queryKeys.jobs })
@@ -84,6 +86,7 @@ class EngineConnection {
     }
     ws.onclose = () => {
       if (this.ws === ws) this.ws = null
+      resetAgentLink()
       for (const [id, p] of this.pending) {
         window.clearTimeout(p.timer)
         p.resolve({ ok: false, error: 'connection lost' })
@@ -127,6 +130,9 @@ class EngineConnection {
           level: msg.level,
           text: msg.message,
         })
+        break
+      case 'agent':
+        receiveAgent(msg.agent)
         break
       case 'ack': {
         const p = this.pending.get(msg.id)

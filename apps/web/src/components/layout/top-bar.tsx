@@ -22,34 +22,36 @@ export function TopBar() {
   const setShortcuts = useUi((s) => s.setShortcutsOpen)
   return (
     <header className="flex h-12 shrink-0 items-center gap-3 border-b border-line bg-panel/80 px-3 backdrop-blur">
-      <div className="flex items-center gap-2">
-        <div className="relative flex size-7 items-center justify-center rounded-lg bg-gradient-to-br from-deck-a via-[#7c6cff] to-deck-b shadow-[0_0_20px_-4px_#7c6cff]">
-          <AudioLines className="size-4 text-white" />
+      <div className="flex h-full min-w-0 flex-1 items-center gap-3 overflow-x-auto [scrollbar-width:none] *:shrink-0">
+        <div className="flex items-center gap-2">
+          <div className="relative flex size-7 items-center justify-center rounded-lg bg-gradient-to-br from-deck-a via-[#7c6cff] to-deck-b shadow-[0_0_20px_-4px_#7c6cff]">
+            <AudioLines className="size-4 text-white" />
+          </div>
+          <div className="leading-tight">
+            <div className="text-sm font-bold tracking-tight text-fg">DJ Agent</div>
+            <div className="text-[9px] font-semibold tracking-[0.18em] text-faint">PERFORMANCE DECK</div>
+          </div>
         </div>
-        <div className="leading-tight">
-          <div className="text-sm font-bold tracking-tight text-fg">DJ Agent</div>
-          <div className="text-[9px] font-semibold tracking-[0.18em] text-faint">PERFORMANCE DECK</div>
+        <div className="mx-1 h-6 w-px bg-line-2" />
+        <ConnectionStatus />
+        {!MOCK_MODE && <ListenButton />}
+        <div className="mx-1 h-6 w-px bg-line-2" />
+        <MasterSection />
+        <div className="ml-auto flex items-center gap-2">
+          <QuantizeToggle />
+          <JobsIndicator />
+          <Tooltip content="Keyboard shortcuts (?)">
+            <Button variant="ghost" size="icon-sm" onClick={() => setShortcuts(true)} aria-label="Keyboard shortcuts">
+              <CircleHelp className="size-4" />
+            </Button>
+          </Tooltip>
         </div>
       </div>
-      <div className="mx-1 h-6 w-px bg-line-2" />
-      <ConnectionStatus />
-      {!MOCK_MODE && <ListenButton />}
-      <div className="mx-1 h-6 w-px bg-line-2" />
-      <MasterSection />
-      <div className="ml-auto flex items-center gap-2">
-        <QuantizeToggle />
-        <JobsIndicator />
-        <Tooltip content="Keyboard shortcuts (?)">
-          <Button variant="ghost" size="icon-sm" onClick={() => setShortcuts(true)} aria-label="Keyboard shortcuts">
-            <CircleHelp className="size-4" />
-          </Button>
-        </Tooltip>
-        <Tooltip content={agentOpen ? 'Hide Auto DJ' : 'Show Auto DJ'}>
-          <Button variant="outline" size="sm" onClick={toggleAgent} aria-label="Toggle Auto DJ" className={cn((agentOpen || mixing) && 'border-master/50 text-master')}>
-            <PanelRight className="size-4" /> {mixing ? 'Mixing…' : 'Auto DJ'}
-          </Button>
-        </Tooltip>
-      </div>
+      <Tooltip content={agentOpen ? 'Hide AI DJ' : 'Show AI DJ'}>
+        <Button variant="outline" size="sm" onClick={toggleAgent} aria-label="AI DJ panel" aria-expanded={agentOpen} className={cn((agentOpen || mixing) && 'border-master/50 text-master')}>
+          <PanelRight className="size-4" /> {mixing ? 'Mixing…' : 'AI DJ'}
+        </Button>
+      </Tooltip>
     </header>
   )
 }
