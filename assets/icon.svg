@@ -1,4 +1,11 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="14" fill="#9333ea"/>
-  <text x="32" y="32" dy="0.35em" text-anchor="middle" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="26" font-weight="600" fill="#ffffff">DA</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <title>DJ Agent</title>
+  <rect width="64" height="64" rx="15" fill="#263cdb"/>
+  <circle cx="28" cy="33" r="22" fill="#131634"/>
+  <path d="M12 33a16 16 0 0 1 16-16m0 32a16 16 0 0 0 11-4.4" stroke="#828fff" stroke-width="3" stroke-linecap="round"/>
+  <circle cx="28" cy="33" r="9" fill="#ffed88"/>
+  <circle cx="28" cy="33" r="2.5" fill="#131634"/>
+  <path d="M53 14v16L43 40" stroke="#f8f8ff" stroke-width="4" stroke-linejoin="round"/>
+  <circle cx="53" cy="14" r="5" fill="#f8f8ff"/>
+  <rect x="44" y="33" width="7" height="13" rx="2" transform="rotate(45 44 33)" fill="#f8f8ff"/>
 </svg>

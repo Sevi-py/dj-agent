@@ -1,40 +1,65 @@
-<img src="assets/icon.svg" width="64" height="64" alt="">
+<p align="center">
+  <img src="assets/icon.svg" width="88" height="88" alt="">
+</p>
+<h1 align="center">DJ Agent</h1>
+<p align="center">
+  A live radio station where the crowd helps a two-deck AI DJ decide what to play next.
+</p>
+<p align="center">
+  <strong><a href="https://dj.sevi.sh/radio">Tune in to Relay Radio</a></strong> ·
+  <a href="#run-the-decks-locally">Run the decks locally</a> ·
+  <a href="#how-it-works">How it works</a>
+</p>
 
-# DJ Agent
+## Try it with friends
 
-A two-deck virtual DJ setup with a real-time audio engine in Rust and a TanStack web UI.
-Chat with an AI DJ during playback or operate the decks manually. The local audio engine
-validates and performs each handoff on its own beat clock.
+Open [Relay Radio](https://dj.sevi.sh/radio) and press **Tune in**. Everyone hears the same live set. Pick a song from the library, type an idea, or use the mic in a supported browser.
 
-- **Engine** (`crates/dj-core`): key lock, 3-band kill EQ, filter, beat-synced echo, loops, hot cues,
-  beat jump, tempo + phase sync, stems, parameter ramps and beat-accurate scheduled commands.
-- **Analysis** (`crates/dj-core/src/analysis.rs`): BPM, beatgrid, downbeat, key/Camelot, energy, 3-band waveform.
-- **Server** (`crates/dj-server`): library, analysis cache, HTTP + WebSocket API, stem jobs.
-- **Stem separation** (`stems/`): vocals, drums and instrumental separation on this machine or a Google Colab GPU.
-- **Web UI** (`apps/web`): React, TanStack Router + Query, Tailwind.
+> “Keep the drums going, but give us something we can sing along to.”
 
-## Run
+Watch the request board. Similar requests count together, and the DJ can work its way toward a change in tempo over several tracks. A song’s position is an estimate. The countdown appears once the decks have scheduled a transition.
 
-Needs Rust, CMake (for the bundled audio encoder), [Bun](https://bun.sh) and, on Linux, the ALSA headers
-(`alsa-lib-devel` on Fedora, `libasound2-dev` on Debian/Ubuntu).
-On systems where CMake puts the bundled encoder in `lib64`, install the Opus
-development package (`opus-devel` on Fedora or `libopus-dev` on Debian/Ubuntu) for pkg-config.
+**The station is public, including requests.** The hosted mixer is private. Here’s what you can run on your own machine.
+
+![DJ Agent playing Levels on deck A with The Nights cued on deck B and a 16-beat vocal relay scheduled](assets/deck.png)
+
+*In this mix, the DJ keeps the first vocal over the incoming groove for 16 beats before handing over the lead.*
+
+## Run the decks locally
+
+You’ll need [Rust](https://rustup.rs/), [CMake](https://cmake.org/download/), [Bun](https://bun.sh/) and two audio files of your own. Manual mixing and Auto DJ work without an API key.
+
+<details>
+<summary>Linux build dependencies</summary>
+
+Install ALSA headers and the Opus development package. On Debian or Ubuntu, run `sudo apt install libasound2-dev libopus-dev`. On Fedora, run `sudo dnf install alsa-lib-devel opus-devel`.
+
+</details>
 
 ```bash
-cd apps/web && bun install && bun run build && cd ../..
+git clone https://github.com/Sevi-py/dj-agent.git
+cd dj-agent
+(cd apps/web && bun install && bun run build)
 cargo run --release -p dj-server
 ```
 
-Open <http://localhost:7878>. Put music in `library/` (git-ignored) or drop files onto the library panel.
+1. Open <http://localhost:7878> and drop two songs into the library. You can also put files in `library/` before starting the server.
+2. Choose **Load A** for one song and **Load B** for the other. Raise both channel faders, leave the crossfader centered and press play on A.
+3. Open **AI DJ → Mix & activity**. Choose **Mix now** for the next bar or **At outro** to wait. Leave B at the start to let Auto DJ choose its cue.
+4. After the handoff, load a new track on A. You can keep mixing this way for a whole set.
 
-If audio crackles while the machine is busy, add `--features realtime` (on Linux this needs `dbus-devel` /
-`libdbus-1-dev`).
+By default, sound comes from the machine running the server. **Listen here** also streams the mix to your browser. If audio crackles under load, try `cargo run --release -p dj-server --features realtime`. On Linux this requires `dbus-devel` or `libdbus-1-dev`.
 
-For frontend work, keep the server running and use `bun run dev` in `apps/web` (port 5173).
+## How it works
 
-### Continuous AI DJ
+- **The radio moderator** groups listener ideas and weighs votes, wait time and musical fit. It can suggest an intermediate track when a request would mean a big tempo jump.
+- **The [resident DJ](prompts/main.md)** chooses what to play. A [transition designer](prompts/transition.md) listens to the recordings and proposes where to bring in the next song.
+- **The [Rust engine](crates/dj-core)** checks the plan and performs it on its own beat clock. It controls tempo, loops, EQ, filters, echo and individual stems. The [web mixer](apps/web) shows the same decks and lets you take over.
 
-Set `OPENROUTER_API_KEY` in the server environment and install FFmpeg with libmp3lame.
+## Let the AI DJ take over
+
+Install FFmpeg with libmp3lame. Set `OPENROUTER_API_KEY` in the server environment and restart the server. This enables paid requests, including moderation on [/radio](http://localhost:7878/radio).
+
 In **Chat**, ask for a set such as “Make a nice house set.” The DJ picks and plays
 the opener. You can also start a track manually. **Continuous** starts on,
 chooses songs and plans two transitions ahead, or three for a bigger idea such as a mashup. Send a message at any time to
@@ -53,20 +78,21 @@ The [resident DJ](prompts/main.md) uses metadata and live deck state. A separate
 [transition designer](prompts/transition.md) listens to the full recordings to choose
 the idea and points. Only the designer sends music to OpenRouter, limited to the assigned
 pair and any other playing track. AI planning currently supports songs up to ten minutes.
-Both roles use GPT-6.3 Astra at medium effort. Review [tools and limits](docs/AGENT_TOOLS.md)
+Review [tools and limits](docs/AGENT_TOOLS.md)
 before enabling paid requests. Without a key, local mixing remains available.
+
+### Run your own station
+
+Without a password, [local radio](http://localhost:7878/radio) broadcasts your local decks. Start playback in the mixer. With `DJ_PASSWORD` set, the station has separate decks and starts when the first listener arrives. Sign in at [/login](http://localhost:7878/login) for a private mix.
+
+Before deploying, review the [hosting guide](docs/DEPLOY.md) and [radio setup](docs/CALLS.md). Public listeners can submit requests that use your paid API quota.
 
 ### Call the DJ
 
 Guests can scan a QR code and ask for a song by voice from their phone. Start the phone line with
 `uv run calls/line.py` and click **Requests**. See [docs/CALLS.md](docs/CALLS.md) for the keys it needs.
 
-### Local Auto DJ
-
-Load a song on each deck, raise both channel faders and play one song. Open **Mix & activity**
-and choose **Mix now** for the next bar or **At outro** to wait until near the end.
-Leave the incoming deck at its initial position for automatic intro selection, or
-move it to a preferred cue. Auto DJ snaps that position to the nearest beat.
+### How Auto DJ picks a transition
 
 The local planner uses tempo, Camelot key, audio energy and available stems to choose
 a bass swap, filter sweep, vocal relay, echo drop, tempo blend, tempo bridge or beat trade.
@@ -99,12 +125,12 @@ The first job of a cloud session takes longer because it starts a GPU and
 downloads the models. The GPU is released after 15 idle minutes and when the server stops.
 See [docs/STEMS.md](docs/STEMS.md).
 
-### Configuration
+## Configuration
 
 | Variable | Default | |
 | --- | --- | --- |
 | `DJ_HOST` / `DJ_PORT` | `127.0.0.1` / `7878` | Address to listen on. Set `DJ_PASSWORD` before exposing it publicly. |
-| `DJ_PASSWORD` | unset | Adds a login. Every signed-in browser then gets its own decks, and sound plays only in the browser |
+| `DJ_PASSWORD` | unset | Protects the mixer at `/login`. Each signed-in browser gets private decks and browser audio. The shared station at `/radio` stays public. |
 | `DJ_LIBRARY_DIR` / `DJ_DATA_DIR` | `library` / `data` | Music folder; cache for analysis and stems |
 | `DJ_ALLOWED_ORIGINS` | | Extra web origins that may control the engine, comma-separated |
 | `OPENROUTER_API_KEY` | unset | Server only. Enables paid chat and continuous DJ requests |
@@ -116,7 +142,11 @@ See [docs/STEMS.md](docs/STEMS.md).
 Click **Listen here** to hear the live master mix in your browser. **Mute here** stops only that browser’s stream. The server also plays through its own output device, which you can mute independently. The UI can be hosted elsewhere and pointed at it with
 `VITE_API_URL`; a Tauri app would bundle both.
 
-## Test
+## Development
+
+For live UI updates, leave the server running and run `bun run dev` in `apps/web`. Open <http://localhost:5173>.
+
+### Tests
 
 ```bash
 cargo test --workspace -j 1

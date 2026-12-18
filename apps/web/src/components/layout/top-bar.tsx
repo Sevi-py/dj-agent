@@ -25,9 +25,7 @@ export function TopBar() {
     <header className="flex h-12 shrink-0 items-center gap-3 border-b border-line bg-panel/80 px-3 backdrop-blur">
       <div className="flex h-full min-w-0 flex-1 items-center gap-3 overflow-x-auto [scrollbar-width:none] *:shrink-0">
         <div className="flex items-center gap-2">
-          <div className="relative flex size-7 items-center justify-center rounded-lg bg-gradient-to-br from-deck-a via-[#7c6cff] to-deck-b shadow-[0_0_20px_-4px_#7c6cff]">
-            <AudioLines className="size-4 text-white" />
-          </div>
+          <img src="/favicon.svg" alt="" className="size-7" />
           <div className="leading-tight">
             <div className="text-sm font-bold tracking-tight text-fg">DJ Agent</div>
             <div className="text-[9px] font-semibold tracking-[0.18em] text-faint">PERFORMANCE DECK</div>
