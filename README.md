@@ -10,7 +10,7 @@ a human does. Auto DJ plans and performs transitions locally in the audio engine
   beat jump, tempo + phase sync, stems, parameter ramps and beat-accurate scheduled commands.
 - **Analysis** (`crates/dj-core/src/analysis.rs`): BPM, beatgrid, downbeat, key/Camelot, energy, 3-band waveform.
 - **Server** (`crates/dj-server`): library, analysis cache, HTTP + WebSocket API, stem jobs.
-- **Stem separation** (`stems/`): vocals / drums / instrumental on a Google Colab GPU through the Colab CLI.
+- **Stem separation** (`stems/`): vocals, drums and instrumental separation on this machine or a Google Colab GPU.
 - **Web UI** (`apps/web`): React, TanStack Router + Query, Tailwind.
 
 ## Run
@@ -50,12 +50,18 @@ paused deck to set up the next transition.
 
 ### Stem separation
 
+Press **Separate** on a track. When the Colab CLI is absent, the default setup runs
+locally with `uv` and `ffmpeg`. The first run downloads the Python dependencies and
+model. Songs remain on this machine.
+
+For the optional cloud GPU setup, install and sign in before starting the server.
+
 ```bash
 uv tool install google-colab-cli
 colab sessions        # once, to sign in with your Google account
 ```
 
-Then press **Separate** on a track. The first job of a session takes longer because it starts a GPU and
+The first job of a cloud session takes longer because it starts a GPU and
 downloads the models. The GPU is released after 15 idle minutes and when the server stops.
 See [docs/STEMS.md](docs/STEMS.md).
 

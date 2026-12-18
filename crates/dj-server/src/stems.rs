@@ -52,6 +52,7 @@ pub type ProgressFn = Arc<dyn Fn(String, f32) + Send + Sync>;
 pub enum StemBackend {
     Colab,
     Local,
+    Offline,
 }
 
 #[derive(Debug, Clone)]
@@ -72,7 +73,15 @@ pub struct StemConfig {
 
 impl StemConfig {
     pub fn from_env(repo_root: &Path, data_dir: &Path) -> Self {
-        Self::from_lookup(repo_root, data_dir, |key| std::env::var(key).ok())
+        let mut cfg = Self::from_lookup(repo_root, data_dir, |key| std::env::var(key).ok());
+        if std::env::var_os("DJ_STEM_BACKEND").is_none()
+            && !Path::new(&colab_program(&cfg.colab_bin)).is_file()
+            && !std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(&cfg.colab_bin).is_file()))
+        {
+            cfg.backend = StemBackend::Offline;
+            cfg.format = "flac".into();
+        }
+        cfg
     }
 
     fn from_lookup(repo_root: &Path, data_dir: &Path, get: impl Fn(&str) -> Option<String>) -> Self {
@@ -193,7 +202,7 @@ impl StemService {
         // Removed again on every way out, including when this future is dropped.
         let staging = Staging::create(&self.cfg.stems_dir, track_id)?;
         match self.cfg.backend {
-            StemBackend::Local => self.separate_local(input, &staging.0, &cancel, &progress).await?,
+            StemBackend::Offline | StemBackend::Local => self.separate_local(input, &staging.0, &cancel, &progress).await?,
             StemBackend::Colab => {
                 // Keeps the watchdog's clock right even if the job fails or is dropped.
                 let _touch = Touch(&self.state);
@@ -215,7 +224,13 @@ impl StemService {
 
     /// Cheap enough to poll: the CLI version is cached and the session is checked at most every 30 s.
     pub async fn info(&self) -> StemBackendInfo {
-        let local = self.cfg.backend == StemBackend::Local;
+        let local = self.cfg.backend != StemBackend::Colab;
+        if self.cfg.backend == StemBackend::Offline {
+            return StemBackendInfo {
+                colab_installed: false, colab_version: None, session: None,
+                gpu: "local".into(), vocal_model: "htdemucs".into(), drum_model: "htdemucs".into(),
+            };
+        }
         let cached = self.state.lock().cli_version.clone();
         let colab_version = match cached {
             Some(v) => Some(v),
@@ -245,7 +260,7 @@ impl StemService {
     pub async fn stop_session(&self) -> Result<()> {
         self.stops.send_modify(|n| *n += 1);
         let _vm = self.vm.lock().await;
-        if self.cfg.backend == StemBackend::Local {
+        if self.cfg.backend != StemBackend::Colab {
             return Ok(());
         }
         self.stop_vm().await
@@ -253,7 +268,7 @@ impl StemService {
 
     /// Call once at startup (inside the tokio runtime). Also picks up a VM left over from an earlier run.
     pub fn spawn_idle_watchdog(self: &Arc<Self>) {
-        if self.cfg.backend == StemBackend::Local {
+        if self.cfg.backend != StemBackend::Colab {
             return;
         }
         let weak = Arc::downgrade(self);
@@ -529,24 +544,26 @@ impl StemService {
     }
 
     async fn separate_local(&self, input: &Path, staging: &Path, cancel: &Cancel, progress: &Progress) -> Result<()> {
+        let offline = self.cfg.backend == StemBackend::Offline;
         let mut cmd = match std::env::var_os("DJ_STEM_PYTHON").filter(|v| !v.is_empty()) {
             Some(python) => Command::new(python),
             None => {
                 let mut uv = Command::new("uv");
                 uv.args(["run", "--no-project", "--python", "3.12", "--with-requirements"])
-                    .arg(self.cfg.script_dir.join("requirements.txt"))
+                    .arg(self.cfg.script_dir.join(if offline { "requirements-local.txt" } else { "requirements.txt" }))
                     .arg("python");
                 uv
             }
         };
-        cmd.arg(self.cfg.script_dir.join("separate.py"))
+        cmd.arg(self.cfg.script_dir.join(if offline { "local.py" } else { "separate.py" }))
             .arg("--input")
             .arg(input)
             .arg("--out-dir")
             .arg(staging)
-            .args(["--format", &self.cfg.format])
-            .arg("--model-dir")
-            .arg(self.cfg.stems_dir.parent().unwrap_or(&self.cfg.stems_dir).join("models"));
+            .args(["--format", &self.cfg.format]);
+        if !offline {
+            cmd.arg("--model-dir").arg(self.cfg.stems_dir.parent().unwrap_or(&self.cfg.stems_dir).join("models"));
+        }
         progress.report("Starting local separation…", 0.01);
         let mut done = false;
         run_process(cmd, LOCAL_TIMEOUT, Some(cancel), &mut |line| done |= report_stage(line, progress, 0.02, 0.98))

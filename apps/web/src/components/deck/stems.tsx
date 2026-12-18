@@ -96,7 +96,7 @@ function StemsOverlay({ deck, trackId, status, job }: { deck: DeckId; trackId: s
           <div className="mb-1 flex items-center justify-between text-[10px]">
             <span className="flex items-center gap-1.5 font-semibold text-fg">
               <Loader2 className="size-3 animate-spin text-deck" />
-              {job?.stage || 'Queued'}
+              {job?.status === 'queued' ? 'Queued' : 'Separating stems…'}
             </span>
             <span className="font-mono text-muted tabular">{Math.round((job?.progress ?? 0) * 100)}%</span>
           </div>
@@ -113,12 +113,12 @@ function StemsOverlay({ deck, trackId, status, job }: { deck: DeckId; trackId: s
         <div className="flex flex-col items-center gap-1">
           <Button size="sm" variant="default" className="border-deck/50 text-deck" disabled={separate.isPending} onClick={() => separate.mutate(trackId)}>
             {separate.isPending ? <Loader2 className="size-3.5 animate-spin" /> : <AudioLines className="size-3.5" />}
-            {status === 'failed' ? 'Retry stem separation' : 'Separate stems'}
+            {status === 'failed' || separate.isError ? 'Retry stem separation' : 'Separate stems'}
           </Button>
           {(status === 'failed' || separate.isError) && (
-            <span className="flex max-w-[90%] items-center gap-1 truncate text-[9px] text-danger">
+            <span className="flex items-center gap-1 text-[10px] text-danger">
               <AlertTriangle className="size-3 shrink-0" />
-              {job?.error ?? (separate.error instanceof Error ? separate.error.message : 'Separation failed')}
+              Couldn’t separate this song.
             </span>
           )}
         </div>

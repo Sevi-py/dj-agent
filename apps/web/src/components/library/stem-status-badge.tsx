@@ -22,7 +22,7 @@ export function StemStatusCell({ track, job }: { track: Track; job: Job | undefi
   return (
     <button
       type="button"
-      title={s === 'failed' ? (job?.error ?? 'Separation failed — click to retry') : 'Separate stems'}
+      title={s === 'failed' ? 'Couldn’t separate this song. Click to retry.' : 'Separate stems'}
       onClick={(e) => {
         e.stopPropagation()
         separate.mutate(track.id)

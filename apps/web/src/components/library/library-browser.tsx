@@ -31,7 +31,7 @@ function defaultTargetDeck(): DeckId {
 }
 
 export function LibraryBrowser({ className }: { className?: string }) {
-  const { data: tracks, isLoading, isError, error } = useTracks()
+  const { data: tracks, isLoading, isError } = useTracks()
   const { data: jobs } = useJobs()
   const upload = useUploadTracks()
   const rescan = useRescan()
@@ -262,7 +262,7 @@ export function LibraryBrowser({ className }: { className?: string }) {
         {isLoading && <div className="p-6 text-center text-xs text-faint">Loading library…</div>}
         {isError && (
           <div className="p-6 text-center text-xs text-danger">
-            Could not load library: {error instanceof Error ? error.message : 'unknown error'}
+            Couldn’t load your music. Check the connection and try again.
           </div>
         )}
         {!isLoading && !isError && rows.length === 0 && (
@@ -282,7 +282,7 @@ export function LibraryBrowser({ className }: { className?: string }) {
       )}
       {upload.isError && (
         <div className="absolute right-3 bottom-3 rounded-md border border-danger/40 bg-panel px-3 py-1.5 text-xs text-danger shadow-lg">
-          Upload failed: {upload.error instanceof Error ? upload.error.message : 'unknown error'}
+          Couldn’t add the music. Check the files and try again.
         </div>
       )}
     </section>
@@ -342,7 +342,7 @@ function TrackRow({
             </span>
           )}
           {t.analysis_error && (
-            <span className="shrink-0 text-[9px] text-danger" title={t.analysis_error}>
+            <span className="shrink-0 text-[9px] text-danger" title="Couldn’t analyze this song.">
               analysis failed
             </span>
           )}

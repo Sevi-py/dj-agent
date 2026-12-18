@@ -1,9 +1,15 @@
 # Stem separation
 
-Each track can be split into three stems: `vocals`, `drums` and `inst` (everything else). The work
-runs on a Google Colab GPU, driven by the `colab` CLI, so the DJ machine needs no GPU.
+Each track can be split into three stems: `vocals`, `drums` and `inst` (everything else). When
+`DJ_STEM_BACKEND` is unset and the Colab CLI is missing, the server runs `stems/local.py`
+using `uv`, FFmpeg and the CPU. The first job downloads the dependencies and HTDemucs
+model. This single-pass mode estimates drums and vocals, subtracts them from the
+original to preserve the rest of the mix, and saves three aligned FLAC files.
+Existing stems load directly from the data directory.
 
-## One-time setup
+With the Colab CLI installed, the default runs on a Google Colab GPU.
+
+## Optional cloud setup
 
 ```sh
 uv tool install google-colab-cli
@@ -61,7 +67,7 @@ colab stop -s djagent-stems       # stop it
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `DJ_STEM_BACKEND` | `colab` | `local` runs `separate.py` on this machine |
+| `DJ_STEM_BACKEND` | automatic | `colab` forces the remote backend.  `local` runs `separate.py` on this machine |
 | `DJ_STEM_FORMAT` | `ogg` | `ogg` (Vorbis quality 8, small downloads) or `flac` (16-bit) |
 | `DJ_COLAB_BIN` | `colab` | CLI path; `~/.local/bin/colab` is also tried |
 | `DJ_COLAB_SESSION` | `djagent-stems` | Colab session name |
