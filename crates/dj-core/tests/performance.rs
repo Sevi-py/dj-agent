@@ -272,6 +272,9 @@ fn validation_rejects_bad_plans() {
     check(&|p| p.start_beat = 1.2, "whole beat");
     check(&|p| p.start_beat = f64::NAN, "finite");
     check(&|p| p.start_beat = 190.0, "outgoing track ends");
+    // Ending exactly with the file is just over the line. The message has to give the numbers to fix it.
+    check(&|p| p.start_beat = 184.0, "up to beat 199, but this one reaches beat 200, 1 too many");
+    check(&|p| p.start_beat = 183.0, "");
     check(&|p| p.length_beats = 2.0, "length_beats");
     check(&|p| p.length_beats = 16.5, "length_beats");
     check(&|p| p.length_beats = 1025.0, "4 to 1024");

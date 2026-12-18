@@ -87,9 +87,13 @@ pub(super) fn after_approval(engine: &mut Engine, i: &mut Inner) -> Option<Value
     let wanted = i.skip?;
     let p = i.queue.first().filter(|p| p.armed)?;
     if i.held == Some(p.id) && i.queue.len() < 2 {
+        let d = engine.deck(p.from);
+        let starts_in = (p.plan.start_beat - d.beat()) * 60.0 / d.effective_bpm().max(1.0);
         return Some(json!({
             "skipped": false,
-            "held": "the song plays on until the next plan is ready or this turn ends",
+            "held": format!(
+                "no skip until the next plan is ready or this turn ends. The mix still starts by itself in {starts_in:.0} s"
+            ),
         }));
     }
     let mut done = skip_to(engine, p, wanted.seconds_before).unwrap_or_else(failed);

@@ -29,6 +29,8 @@ If the room asks for a big jump in tempo, the moderator can suggest a song that 
 
 Behind the broadcast, the [resident DJ](prompts/main.md) picks the music and a [transition designer](prompts/transition.md) listens to the recordings to choose where to mix them. The [audio engine](crates/dj-core) carries out the plan on the beat.
 
+For long mashups, one [sequence designer](prompts/sequence.md) prepares the entrance and full arrangement together before either begins.
+
 ## Behind the decks
 
 The hosted mixer is private. Here’s what happens during a vocal relay between *Levels* and *The Nights*. For 16 beats, the first song’s vocal rides over the incoming groove.

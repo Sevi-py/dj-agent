@@ -173,7 +173,9 @@ async fn complete_with(
     tools: &[Value],
     on_delta: impl FnMut(&str) + Send,
 ) -> Result<Value> {
-    send(config, limiter, request_body(config.max_tokens, messages, tools), on_delta).await
+    let sequence = tools.iter().any(|t| t["function"]["name"] == "submit_sequence");
+    let max_tokens = config.max_tokens * if sequence { 2 } else { 1 };
+    send(config, limiter, request_body(max_tokens, messages, tools), on_delta).await
 }
 
 pub async fn moderate(messages: Vec<Value>) -> Result<Value> {

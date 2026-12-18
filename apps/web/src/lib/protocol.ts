@@ -258,7 +258,7 @@ export type AgentActivityStatus = 'running' | 'done' | 'error' | 'interrupted'
 
 /**
  * One step of the AI DJ's work, from `GET /api/agent/activity` (oldest first, recent history only).
- * A `specialist` is the main `plan_transition` call; its own steps point at it with `parent_id`.
+ * A `specialist` is the main `plan_transition` or `plan_sequence` call; its own steps point at it with `parent_id`.
  */
 export interface AgentActivityEntry {
   id: number

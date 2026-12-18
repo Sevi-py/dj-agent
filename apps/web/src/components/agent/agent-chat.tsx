@@ -195,7 +195,7 @@ function Queue({ stale }: { stale: boolean }) {
         <ChevronDown className={cn('size-3.5 transition-transform', !open && '-rotate-90')} />
       </button>
       <ol className="scrollbar-thin min-h-0 space-y-2.5 overflow-y-auto px-3 pb-2.5">
-        {queue.slice(0, 2).map((t, i) => (
+        {queue.map((t, i) => (
           <li key={`${t.start_beat}:${t.title}`} className="text-xs leading-relaxed">
             {t.mode && t.mode !== 'transition' && (
               <p className="text-[11px] font-medium text-master">

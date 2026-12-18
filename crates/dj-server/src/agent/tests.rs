@@ -461,6 +461,8 @@ async fn arming_rechecks_the_epoch_and_the_deck_under_the_lock() {
         idea: "x".into(),
         plan: serde_json::from_value(plan_json("a", "b", 32.0)).unwrap(),
         armed: false,
+        approved: false,
+        sequence: None,
     };
     let epoch = *app.agent.epoch.borrow();
     app.agent.inner.lock().queue = vec![submission(1)];
@@ -866,7 +868,7 @@ async fn starting_a_cued_song_respects_its_level_and_a_later_manual_pause() {
 #[tokio::test(flavor = "multi_thread")]
 async fn mashup_needs_real_overlap_then_hands_back_to_the_continuous_queue() {
     let b = Booth::new();
-    // These songs are short. At the default pace there's no room for one from a playing song.
+    // These songs are short. Even at this pace too little of the playing one is left after a correction.
     b.app.agent.inner.lock().pace.long = 30.0;
     b.play_one().await;
     b.answers(|r, n| {
@@ -889,14 +891,21 @@ async fn mashup_needs_real_overlap_then_hands_back_to_the_continuous_queue() {
         plan["moves"][2]["at"] = json!(32);
         plan["moves"][3]["at"] = json!(32);
         if n == 2 {
-            assert!(r.results()[0]["error"].is_string());
+            let first = &r.results()[0];
+            assert!(first["error"].is_string());
+            // The song plays on while the specialist works, so the room is measured again.
+            let (start, room) = (first["earliest_start_beat"].as_f64().unwrap(), &first["window"]);
+            assert_eq!(room["last_outgoing_beat"].as_f64().unwrap(), start + room["max_beats"].as_f64().unwrap());
         }
         Ok(use_tool("submit_transition", json!({ "idea": "Trade the bass midway", "plan": plan })))
     });
-    let args = serde_json::from_value(json!({
-        "track_id": b.id("Two"), "mode": "mashup", "request": "Trade the bassline."
-    })).unwrap();
     let epoch = *b.app.agent.epoch.borrow();
+    let mut args = json!({ "track_id": b.id("Two"), "mode": "mashup", "request": "Trade the bassline." });
+    let why = turn::plan(&b.app, epoch, serde_json::from_value(args.clone()).unwrap(), None).await.unwrap_err();
+    assert!(why.contains("beats of 'One' would be left") && why.contains("plan_sequence"), "{why}");
+    assert!(b.requests.lock().is_empty(), "refused before anyone listens");
+    args["allow_short"] = json!(true);
+    let args = serde_json::from_value(args).unwrap();
     let proposal = turn::plan(&b.app, epoch, args, None).await.unwrap();
     assert_eq!(b.requests.lock().len(), 2);
     assert_eq!(proposal["mode"], "mashup");
@@ -1111,7 +1120,7 @@ async fn a_bridge_keeps_playing_until_the_mashup_behind_it_is_ready() {
         let mut i = b.app.agent.inner.lock();
         i.enabled = false;
         // Shorter than the minute until the bridge has landed.
-        i.pace.long = 50.0;
+        i.pace.long = 40.0;
     }
     b.play_one().await;
     let (two, three) = (b.id("Two"), b.id("Three"));
@@ -1361,4 +1370,187 @@ async fn hosted_radio_recovers_when_planner_hangs_and_track_runs_out() {
     assert_ne!(playing().unwrap(), first);
     b.until("conductor resumed", |b| b.requests.lock().len() >= 2).await;
     assert!(b.state().enabled);
+}
+
+/// A mashup of 160 beats behind an entrance of 16, as a specialist writes them.
+fn submit_both(r: &Request, start: f64) -> Value {
+    let c = r.context();
+    let deck = |v: &Value| v.as_str().unwrap().to_string();
+    let (a, b) = (deck(&c["outgoing_deck"]), deck(&c["incoming_deck"]));
+    let mut piece = plan_json(&b, &a, start);
+    piece["length_beats"] = json!(160);
+    piece["moves"][2]["at"] = json!(64);
+    piece["moves"][3]["at"] = json!(64);
+    use_tool("submit_sequence", json!({
+        "entrance_idea": "Swap into the pair",
+        "entrance": plan_json(&a, &b, c["earliest_start_beat"].as_f64().unwrap()),
+        "idea": "Trade basslines for a whole song",
+        "arrangement": piece,
+    }))
+}
+
+/// The whole route of a surprise mashup: the next song first, then the way into the pair and the
+/// mashup itself as one assignment and one approval. The rest happens without the model.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sequence_is_written_and_approved_as_one_and_then_runs_by_itself() {
+    let b = Booth::new();
+    {
+        let mut i = b.app.agent.inner.lock();
+        i.enabled = false;
+        (i.pace.handoff, i.pace.sequence) = (40.0, 40.0);
+    }
+    b.play_one().await;
+    b.render(20.0);
+    let (two, three, four) = (b.id("Two"), b.id("Three"), b.id("Four"));
+    let songs = [two.clone(), three.clone(), four.clone()];
+    b.answers(move |r, n| {
+        let last = r.results().last().cloned().unwrap_or_default();
+        Ok(match n {
+            1 => {
+                let next = &r.context()["now"]["next_plan"];
+                assert!(next["leaves"] == "One" && next["sequence_fits"] == false, "{next}");
+                use_tool("plan_sequence", json!({ "first_track_id": three, "second_track_id": four }))
+            }
+            2 => {
+                // Nobody listened, and the answer says how to get there.
+                assert!(last["error"].as_str().unwrap().contains("handoff to another song first"), "{last}");
+                use_tool("plan_transition", json!({ "track_id": two }))
+            }
+            3 => submit(&r),
+            4 => use_tool("approve_transition", json!({ "id": last["result"]["id"] })),
+            5 => {
+                let next = &last["now"]["next_plan"];
+                assert!(next["leaves"] == "Two" && next["sequence_fits"] == true, "{next}");
+                use_tool("plan_sequence", json!({
+                    "first_track_id": three, "second_track_id": four, "request": "Surprise me"
+                }))
+            }
+            6 => {
+                assert_eq!(r.tools, ["submit_sequence", "check_timing"]);
+                assert_eq!(r.audio, songs);
+                let system = r.messages[0]["content"].as_str().unwrap();
+                assert!(system.contains("## This assignment is a sequence"));
+                assert!(system.trim_end().ends_with("\"Surprise me\""));
+                let part = &r.context()["arrangement"];
+                assert_eq!((&part["mode"], &part["incoming"]["title"]), (&json!("mashup"), &json!("Four")));
+                // Loading takes 12 s from where the entrance lands, up to the next bar.
+                assert_eq!((&part["loading_beats"], &part["window"]["start_beat"]), (&json!(24.0), &json!(40.0)));
+                submit_both(&r, 20.0)
+            }
+            7 => {
+                let why = last["error"].as_str().unwrap();
+                // It has a pickup of two beats before its first downbeat.
+                assert!(why.contains("'Three' alone at its beat 14") && why.contains("beat 38 is the first possible"), "{why}");
+                submit_both(&r, 40.0)
+            }
+            8 => {
+                let parts = last["result"]["parts"].as_array().unwrap();
+                assert!(parts.len() == 2 && parts.iter().all(|p| p["plan"]["moves"].is_array()), "{last}");
+                // It may be approved while the first mix is still ahead.
+                use_tool("approve_transition", json!({ "id": last["result"]["id"] }))
+            }
+            9 => {
+                assert_eq!(last["result"]["approved"], true, "{last}");
+                let queue = last["now"]["transitions"].as_array().unwrap();
+                let status: Vec<_> = queue.iter().map(|t| t["status"].as_str().unwrap()).collect();
+                assert_eq!(status, ["armed", "approved", "approved"]);
+                say("A surprise is on its way.")
+            }
+            _ => panic!("the server does the rest"),
+        })
+    });
+    b.start();
+    b.app.agent.message("A mashup no one expects").unwrap();
+    b.until("the turn is over", |b| b.requests.lock().len() == 9 && b.state().status == "Off").await;
+    assert_eq!((b.requests.lock().len(), b.state().queue.len()), (9, 3));
+    assert_eq!(b.on(DeckId::B), Some(b.id("Two")), "only the next song is loaded");
+
+    let playing = |d: DeckId| b.app.engine.lock().deck(d).playing;
+    let armed = |b: &Booth, title: &str, d: DeckId| b.on(d) == Some(b.id(title)) && b.performing();
+    let land = || {
+        for _ in 0..400 {
+            b.render(0.5);
+            if !b.performing() {
+                return;
+            }
+        }
+        panic!("the mix never landed");
+    };
+    land();
+    b.until("the entrance is armed", |b| armed(b, "Three", DeckId::A)).await;
+    land();
+    b.until("the mashup is armed", |b| armed(b, "Four", DeckId::B)).await;
+    assert!(playing(DeckId::A) && !playing(DeckId::B));
+    b.render(20.0);
+    assert!(playing(DeckId::A) && playing(DeckId::B), "both songs of the pair play");
+    land();
+    b.render(0.1);
+    assert!(!playing(DeckId::A) && playing(DeckId::B));
+    b.until("the queue is empty", |b| b.state().queue.is_empty()).await;
+    assert_eq!((b.settled().await, b.state().error), (9, None));
+}
+
+/// An approval covers the booth the DJ saw. Once someone else is at the decks, it has to look again.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_second_half_of_a_sequence_needs_a_new_look_after_manual_input() {
+    let b = Booth::new();
+    {
+        let mut i = b.app.agent.inner.lock();
+        (i.pace.handoff, i.pace.sequence) = (10.0, 10.0);
+    }
+    b.play_one().await;
+    let (two, three) = (b.id("Two"), b.id("Three"));
+    b.answers(move |r, n| {
+        let last = r.results().last().cloned().unwrap_or_default();
+        Ok(match n {
+            1 => use_tool("plan_sequence", json!({ "first_track_id": two, "second_track_id": three })),
+            2 => submit_both(&r, 40.0),
+            // The id of the second part stands for all of it.
+            3 => use_tool("approve_transition", json!({ "id": last["result"]["parts"][1]["id"] })),
+            _ => say("Ready."),
+        })
+    });
+    let epoch = *b.app.agent.epoch.borrow();
+    turn::run(&b.app, epoch).await.unwrap();
+    let approved = || b.app.agent.inner.lock().queue.iter().map(|p| (p.armed, p.approved)).collect::<Vec<_>>();
+    assert!(b.performing() && b.on(DeckId::B) == Some(b.id("Two")));
+    assert_eq!(approved(), [(true, true), (false, true)]);
+    let again = turn::approve(&b.app, epoch, 2).await.unwrap_err();
+    assert!(again.contains("already approved") && b.state().queue.len() == 2, "{again}");
+
+    b.app.execute(Command::SetQuantize { enabled: false });
+    assert!(approved()[1].1, "that changes nothing about the mix");
+    // The engine keeps the entrance through this one, but the rest has to be looked at again.
+    b.app.execute(Command::Unschedule { id: None });
+    assert!(b.performing() && !approved()[1].1);
+    while b.performing() {
+        b.render(1.0);
+    }
+    b.render(0.1);
+    let waiting = tokio::time::timeout(Duration::from_millis(100), turn::follow_through(&b.app)).await;
+    assert!(waiting.is_err() && !b.performing() && b.app.engine.lock().deck(DeckId::B).playing);
+    b.app.agent.next_step(&b.app);
+    let view = booth::view(&b.app, Some(&mut Vec::new()));
+    assert!(view["transitions"][0]["status"] == "proposed" && view["transitions"][0]["plan"].is_object(), "{view}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn refused_assignments_do_not_use_up_the_turn() {
+    let b = Booth::new();
+    b.play_one().await;
+    let two = b.id("Two");
+    b.answers(move |r, n| {
+        Ok(match n {
+            1..=4 => use_tool("plan_transition", json!({ "track_id": "04-tw\u{043e}" })),
+            5 => {
+                assert!(r.results().iter().all(|v| v["error"].as_str().unwrap().contains("unknown track_id")));
+                use_tool("plan_transition", json!({ "track_id": two }))
+            }
+            6 => submit(&r),
+            _ => use_tool("sleep", json!({ "seconds": 5 })),
+        })
+    });
+    let epoch = *b.app.agent.epoch.borrow();
+    turn::run(&b.app, epoch).await.unwrap();
+    assert_eq!(b.state().queue.len(), 1);
 }

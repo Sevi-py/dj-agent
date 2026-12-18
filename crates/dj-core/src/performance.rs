@@ -18,6 +18,8 @@ pub const MIN_LEAD_BEATS: f64 = 0.25;
 pub const MATCH_LIMIT: f64 = 8.0;
 /// Incoming music that must remain after the handoff, in incoming beats.
 pub const MIN_REMAINING_BEATS: f64 = 16.0;
+/// Outgoing music kept in reserve at the end of the file, in beats.
+pub const OUTGOING_TAIL_BEATS: f64 = 0.25;
 /// Shortest score that counts as a mashup.
 pub const MIN_MASHUP_BEATS: f64 = 64.0;
 /// Share of a mashup's score during which both decks have to contribute.
@@ -460,8 +462,16 @@ pub(crate) fn vet(setup: Setup, plan: &Plan, mashup: bool) -> Result<Vetted, Str
         return Err("the incoming deck must be up by the end: raise its volume to 1 before length_beats".into());
     }
     let reached = start_beat + head.furthest;
-    if reached > end - 0.25 {
-        return Err(format!("the outgoing track ends at beat {end:.1}, but the plan plays it up to beat {reached}"));
+    let over = reached - (end - OUTGOING_TAIL_BEATS);
+    if over > 0.0 {
+        return Err(format!(
+            "the outgoing track ends at beat {end:.2}. A plan may play it up to beat {}, but this one reaches beat \
+             {reached}, {} too many, with loops already holding it back for {} beats. Start that much earlier, \
+             shorten the plan or repeat a loop for longer",
+            (end - OUTGOING_TAIL_BEATS).floor(),
+            over.ceil(),
+            length - head.furthest
+        ));
     }
     let left = (incoming_seconds - cue_seconds) * incoming.bpm / 60.0 - incoming_beats;
     if left < MIN_REMAINING_BEATS {

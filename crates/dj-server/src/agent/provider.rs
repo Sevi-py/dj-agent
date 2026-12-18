@@ -30,19 +30,25 @@ pub async fn complete(
         ensure!(
             tools
                 .iter()
-                .any(|t| t["function"]["name"] == "submit_transition")
+                .any(|t| matches!(
+                    t["function"]["name"].as_str(),
+                    Some("submit_transition" | "submit_sequence")
+                ))
                 && tools.iter().all(|t| matches!(
                     t["function"]["name"].as_str(),
-                    Some("submit_transition" | "preview_alignment" | "check_timing")
+                    Some("submit_transition" | "submit_sequence" | "preview_alignment" | "check_timing")
                 )),
             "Audio is only available to the transition planner."
         );
         ensure!(
-            audio_ids.len() == 2 && audio_ids[0] != audio_ids[1],
-            "Expected two distinct songs"
+            matches!(audio_ids.len(), 2 | 3)
+                && (1..audio_ids.len()).all(|n| !audio_ids[..n].contains(&audio_ids[n])),
+            "Expected two or three distinct songs"
         );
         let mut ids = audio_ids.to_vec();
-        for deck in app.engine.lock().peek().decks {
+        // Three full songs are plenty. Whatever plays before them doesn't matter to a sequence.
+        let sequence = ids.len() == 3;
+        for deck in app.engine.lock().peek().decks.into_iter().filter(|_| !sequence) {
             if let Some(track) = deck.track.filter(|_| deck.playing) {
                 if !ids.contains(&track.id) {
                     ids.push(track.id);
@@ -63,7 +69,9 @@ pub async fn complete(
             let role = if id == audio_ids[0] {
                 "outgoing"
             } else if id == audio_ids[1] {
-                "incoming"
+                if sequence { "incoming of the entrance, outgoing of the arrangement" } else { "incoming" }
+            } else if sequence {
+                "incoming of the arrangement"
             } else {
                 "currently playing, reference only"
             };

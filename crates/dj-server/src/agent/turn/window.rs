@@ -7,8 +7,6 @@ use serde::Serialize;
 
 use super::{beatmatch, booth, Departure, Mode};
 
-/// Outgoing music the engine keeps in reserve at the end of the file.
-const OUTGOING_TAIL_BEATS: f64 = 0.25;
 const EPS: f64 = 1e-6;
 
 /// Possible lengths from one start and cue, in whole beats of the outgoing deck.
@@ -19,6 +17,8 @@ pub(super) struct Window {
     max_beats: f64,
     /// With loops on the outgoing deck. The incoming one can't loop.
     max_beats_looped: f64,
+    /// The outgoing song may not play past this beat.
+    last_outgoing_beat: f64,
     /// Mashups only: the least overlap that can pass from here, half of the shorter song. Or of the
     /// incoming one if too little of the outgoing song is left, since repeats of a loop don't count for it.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -40,7 +40,7 @@ impl Window {
         } else {
             max
         };
-        let outgoing = booth::end_beat(&d.source) - OUTGOING_TAIL_BEATS - start_beat;
+        let outgoing = booth::end_beat(&d.source) - performance::OUTGOING_TAIL_BEATS - start_beat;
         let overlap = || {
             let own = d.source.duration * d.source.bpm / 60.0 * performance::MIN_MASHUP_COVERAGE;
             let other = incoming_beats(incoming.duration) / ratio * performance::MIN_MASHUP_COVERAGE;
@@ -52,9 +52,17 @@ impl Window {
             min_beats: min,
             max_beats: whole(looped.min(outgoing)),
             max_beats_looped: whole(looped),
+            last_outgoing_beat: booth::last_beat(&d.source),
             min_overlap_beats: (mode == Mode::Mashup).then(overlap),
         }
     }
+}
+
+/// Length of the shorter song of a pair, in outgoing beats.
+pub(super) fn shorter_song(d: &Departure, incoming: &DeckTrack) -> f64 {
+    let (change, _) = beatmatch(incoming.bpm, d.bpm());
+    let other = incoming.duration * d.bpm() / (60.0 * (1.0 + change / 100.0));
+    (d.source.duration * d.source.bpm / 60.0).min(other)
 }
 
 /// Why no mashup of these songs can pass from this beat on. Worth knowing before paying for audio.
@@ -67,7 +75,7 @@ pub(super) fn mashup_blocker(d: &Departure, incoming: &DeckTrack, start: f64) ->
         ));
     }
     let start = start.ceil();
-    if start >= booth::end_beat(&d.source) - OUTGOING_TAIL_BEATS {
+    if start >= booth::last_beat(&d.source) {
         return Some("the outgoing song is almost over".into());
     }
     let w = Window::new(Mode::Mashup, d, incoming, start, performance::snap_cue(incoming, 0.0));

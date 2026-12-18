@@ -67,7 +67,7 @@ impl Agent {
         log.version += 1;
         log.total += 1;
         let id = log.version;
-        let specialist = parent_id.is_none() && name == "plan_transition";
+        let specialist = parent_id.is_none() && super::turn::commissions(name);
         let brief = specialist.then(|| super::turn::brief(input["request"].as_str()));
         log.entries.push_back(Entry {
             id,

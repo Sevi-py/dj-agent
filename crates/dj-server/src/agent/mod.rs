@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use dj_core::performance::Plan;
-use dj_core::protocol::{Command, DeckId};
+use dj_core::protocol::{Command, DeckId, Param};
 use parking_lot::Mutex;
 use serde::Serialize;
 use tokio::sync::{broadcast, watch};
@@ -103,6 +103,10 @@ struct Planned {
     plan: Plan,
     /// The engine holds this plan. False while it is only a proposal.
     armed: bool,
+    /// Reviewed along with the plan before it. The server arms it as soon as that one has landed.
+    approved: bool,
+    /// Shared by the two plans a specialist wrote as one piece: the id of the first.
+    sequence: Option<u64>,
 }
 
 #[derive(Clone, Serialize)]
@@ -116,6 +120,8 @@ struct Idea {
 #[derive(Clone, Serialize)]
 struct Failed {
     mode: turn::Mode,
+    /// Commissioned along with the entrance of its first song.
+    sequence: bool,
     #[serde(skip)]
     from_id: String,
     from: String,
@@ -288,8 +294,14 @@ impl Inner {
         }
     }
 
-    fn armed(&self) -> bool {
-        self.queue.first().is_some_and(|p| p.armed)
+    /// Nothing left to decide about the next mix.
+    fn settled(&self) -> bool {
+        self.queue.first().is_some_and(|p| p.armed || p.approved)
+    }
+
+    /// The next mix is a proposal the DJ still has to approve or discard.
+    fn needs_review(&self) -> bool {
+        !self.queue.is_empty() && !self.settled()
     }
 
     /// Whether the DJ may start music on idle decks.
@@ -299,7 +311,7 @@ impl Inner {
 
     /// A plan the user asked for still needs its approval, even with Continuous off.
     fn owes_approval(&self) -> bool {
-        self.follow_up && self.queue.first().is_some_and(|p| !p.armed)
+        self.follow_up && self.needs_review()
     }
 
     fn needs_turn(&self) -> bool {
@@ -307,15 +319,17 @@ impl Inner {
         let asked = self.requests.unseen(|id| self.queue.iter().any(|p| p.track_id == id));
         self.may_start()
             || self.owes_approval()
-            || self.enabled && (self.touched || asked || self.queue.len() < 2 || !self.armed())
+            || self.enabled && (self.touched || asked || self.queue.len() < 2 || !self.settled())
     }
 
     /// Remember a failed assignment until it is old news or the user speaks up.
-    fn fail(&mut self, mode: turn::Mode, from: (String, String), to: (String, String), why: &str) {
-        let old = self.failed.iter().position(|f| f.mode == mode && f.from_id == from.0 && f.to_id == to.0);
+    fn fail(&mut self, mode: turn::Mode, sequence: bool, from: (String, String), to: (String, String), why: &str) {
+        let same = |f: &Failed| (f.mode, f.sequence) == (mode, sequence) && f.from_id == from.0 && f.to_id == to.0;
+        let old = self.failed.iter().position(same);
         let old = old.and_then(|n| self.failed.remove(n)).filter(Failed::fresh);
         self.failed.push_back(Failed {
             mode,
+            sequence,
             from_id: from.0,
             from: from.1,
             to_id: to.0,
@@ -331,7 +345,7 @@ impl Inner {
 
     /// Grows while the set gets better prepared.
     fn progress(&self) -> usize {
-        self.queue.len() + self.armed() as usize
+        self.queue.len() + self.queue.iter().filter(|p| p.armed || p.approved).count()
     }
 }
 
@@ -497,7 +511,7 @@ impl Agent {
                 if running {
                     i.queue.truncate(1);
                 } else {
-                    if i.armed() {
+                    if i.queue.first().is_some_and(|p| p.armed) {
                         engine.cancel_performance();
                     }
                     i.queue.clear();
@@ -523,6 +537,11 @@ impl Agent {
         i.reason = format!("The user used the controls: {}", clip(&detail, 200));
         i.touched = true;
         i.skip = None;
+        // The booth isn't what the DJ approved the later plans for any more.
+        let harmless = matches!(cmd, Command::SetParam { param: Param::MasterVolume, .. } | Command::SetQuantize { .. });
+        if !harmless {
+            i.queue.iter_mut().for_each(|p| p.approved = false);
+        }
         let now = Instant::now();
         i.quiet_until = now + QUIET;
         if i.failures == 0 {
@@ -618,7 +637,7 @@ impl Agent {
             why.into()
         } else if !i.reply_due
             && i.queue.is_empty()
-            && current.is_ok_and(|d| facts.deck(d).seconds_left <= i.pace.lead(turn::Mode::Transition))
+            && current.is_ok_and(|d| facts.deck(d).seconds_left <= i.pace.lead(turn::Work::Handoff))
         {
             "Too late to plan a new mix".into()
         } else if !i.needs_turn() {
@@ -694,10 +713,15 @@ impl Agent {
 
 /// Keep the set going for as long as the server runs.
 pub async fn run(app: Arc<App>) {
+    // Side by side: an approved plan must be armed on time even while the DJ works on something else.
+    tokio::join!(conduct(&app), turn::follow_through(&app));
+}
+
+async fn conduct(app: &Arc<App>) {
     let mut stale = app.agent.epoch.subscribe();
     loop {
         let epoch = *stale.borrow_and_update();
-        let wait = match app.agent.next_step(&app) {
+        let wait = match app.agent.next_step(app) {
             Step::Wait(d) => d,
             Step::Turn => {
                 let before = app.agent.inner.lock().progress();
@@ -708,7 +732,7 @@ pub async fn run(app: Arc<App>) {
                         // Never carry an interrupted fragment into the next conversation.
                         app.agent.close_reply(None);
                     }
-                    r = turn::run(&app, epoch) => app.agent.finish(&app, epoch, before, r),
+                    r = turn::run(app, epoch) => app.agent.finish(app, epoch, before, r),
                 }
                 continue;
             }
