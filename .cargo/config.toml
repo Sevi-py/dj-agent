@@ -1,0 +1,3 @@
+[env]
+# Bundled libopus declares compatibility with pre-3.5 CMake.
+CMAKE_POLICY_VERSION_MINIMUM = "3.5"

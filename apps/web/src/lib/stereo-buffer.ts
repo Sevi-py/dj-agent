@@ -7,7 +7,7 @@ export class StereoBuffer {
   private written = 0
   private playing = false
   private gain = 0
-  private target = 0.145
+  private target = 0.36
   private correction = 0
 
   push(packet: ArrayBuffer) {
@@ -16,18 +16,18 @@ export class StereoBuffer {
     if (rate < 8000 || rate > 384000) return
     if (rate !== this.rate) {
       this.rate = rate
-      this.pcm = new Int16Array(rate * 2)
+      this.pcm = new Int16Array(rate * 2 * 8)
       this.written = this.read = this.gain = this.correction = 0
       this.playing = false
     }
     const input = new Int16Array(packet, 4)
-    const offset = (this.written % rate) * 2
+    const offset = (this.written * 2) % this.pcm.length
     const split = Math.min(input.length, this.pcm.length - offset)
     this.pcm.set(input.subarray(0, split), offset)
     if (split < input.length) this.pcm.set(input.subarray(split, split + this.pcm.length), 0)
     this.written += input.length / 2
     // A sleeping tab can receive seconds of old packets at once.
-    if (this.written - this.read > rate * 0.65) {
+    if (this.written - this.read > this.pcm.length / 2) {
       this.read = this.written - Math.ceil(rate * this.target)
       this.gain = 0
     }
@@ -42,7 +42,7 @@ export class StereoBuffer {
     this.playing = true
     // Smooth out packet cadence. Only correct sustained clock differences.
     const delta = queued - this.target
-    const adjustment = Math.max(-0.003, Math.min(0.003, delta * 0.025))
+    const adjustment = Math.abs(delta) < 0.05 ? 0 : Math.max(-0.003, Math.min(0.003, delta * 0.025))
     this.correction += (adjustment - this.correction) * left.length / outputRate
     const step = this.rate / outputRate * (1 + this.correction)
     const fade = 1 / (0.004 * outputRate)
@@ -51,10 +51,10 @@ export class StereoBuffer {
       if (index + 1 >= this.written) {
         this.playing = false
         this.gain = 0
-        this.target = Math.min(0.32, this.target + 0.05)
+        this.target = Math.min(1.5, this.target + 0.18)
         break
       }
-      const a = (index % this.rate) * 2
+      const a = (index * 2) % this.pcm.length
       const b = (a + 2) % this.pcm.length
       const fraction = this.read - index
       this.gain = Math.min(1, this.gain + fade, (this.written - this.read - 1) * fade / step)

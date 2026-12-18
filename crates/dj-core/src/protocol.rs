@@ -397,6 +397,7 @@ impl CommandResult {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum MixStyle {
+    BeatTrade,
     BassSwap,
     VocalRelay,
     EchoDrop,

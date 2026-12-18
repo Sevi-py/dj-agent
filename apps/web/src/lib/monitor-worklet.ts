@@ -9,7 +9,9 @@ class Monitor extends AudioWorkletProcessor {
 
   constructor() {
     super()
-    this.port.onmessage = ({ data }) => this.queue.push(data)
+    this.port.onmessage = ({ data: stream }: MessageEvent<MessagePort>) => {
+      stream.onmessage = ({ data }) => this.queue.push(data)
+    }
   }
 
   process(_inputs: Float32Array[][], outputs: Float32Array[][]) {

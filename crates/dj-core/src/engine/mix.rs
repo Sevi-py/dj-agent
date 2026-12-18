@@ -165,6 +165,13 @@ impl Engine {
             MixStyle::TempoBridge
         } else if distant || beats < 8.0 {
             MixStyle::EchoDrop
+        } else if harmonic
+            && matched.abs() <= 3.0
+            && beats >= 16.0
+            && incoming.min(outgoing) > 0.003
+            && incoming.min(outgoing) > incoming.max(outgoing) * 0.25
+        {
+            MixStyle::BeatTrade
         } else if a.stems.is_some() && b.stems.is_some() {
             MixStyle::VocalRelay
         } else if harmonic || incoming > outgoing * 1.35 {
@@ -302,6 +309,18 @@ impl Engine {
                     // Pre-open the silent side so fader smoothing preserves the kick.
                     0.5 * glide(1.0 - 0.12 / m.beats as f32, 1.0)
                 }
+            }
+            MixStyle::BeatTrade => {
+                // Both playheads keep running. Trade the last two bars in
+                // two-beat answers, then one-beat cuts before the downbeat.
+                let beat = (elapsed - (m.beats - 8.0)) as f32;
+                let cut = |at: f32| ((beat - at + 0.06) / 0.06).clamp(0.0, 1.0);
+                let answer =
+                    cut(0.0) - cut(2.0) + cut(4.0) - cut(5.0) + cut(6.0) - cut(7.0) + cut(8.0);
+                let tease = 0.26 * glide(0.0, 0.5) * (1.0 - cut(0.0));
+                self.set_param_value(low_b, lb - 28.0 * (1.0 - cut(0.0)));
+                self.set_param_value(echo, wet.max(0.24 * cut(7.0)));
+                tease + answer
             }
             MixStyle::FilterSweep => {
                 self.set_param_value(

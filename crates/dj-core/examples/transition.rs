@@ -90,9 +90,9 @@ fn main() -> Result<()> {
         for x in buf.iter().flatten() {
             out.write_all(&((x * 32767.) as i16).to_le_bytes())?;
         }
-        if engine.deck(B).playing {
+        if engine.deck(B).playing && !engine.deck(A).playing {
             if post == 0 {
-                println!("Incoming at {:.2}s", n as f64 / 100.);
+                println!("Handoff complete at {:.2}s", n as f64 / 100.);
             }
             post += 1;
             if post == 1200 {

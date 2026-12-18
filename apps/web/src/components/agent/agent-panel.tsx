@@ -34,6 +34,7 @@ export function AgentPanel() {
 }
 
 const styles = {
+  beat_trade: ['Beat trade', 'Tease the new groove, trade two-beat phrases, then cut back and forth on the beat.'],
   bass_swap: ['Bass swap', 'Layer the rhythms, then swap basslines at the midpoint.'],
   vocal_relay: ['Vocal relay', 'Keep the first vocal over the new groove, then hand off the lead.'],
   tempo_bridge: ['Tempo bridge', 'Shift the beat over two bars, then let the echo ring into the next song.'],

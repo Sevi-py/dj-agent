@@ -62,6 +62,7 @@ pub fn router(app: Arc<App>, web_dist: Option<PathBuf>) -> Router {
         .route("/stems/stop", post(stop_stems))
         .route("/ws", get(ws))
         .route("/audio", get(audio))
+        .route("/audio/opus", get(compressed_audio))
         .layer(CompressionLayer::new())
         .layer(middleware::from_fn(guard_origin))
         .layer(cors)
@@ -176,7 +177,24 @@ async fn stop_stems(State(app): State<Arc<App>>) -> Result<Json<serde_json::Valu
 // ---------------------------------------------------------------- websocket
 
 async fn audio(State(app): State<Arc<App>>, upgrade: WebSocketUpgrade) -> Response {
+    audio_stream(app, upgrade, None)
+}
+
+async fn compressed_audio(State(app): State<Arc<App>>, upgrade: WebSocketUpgrade) -> Response {
+    if app.engine.lock().sample_rate() != 48000 {
+        return StatusCode::NOT_ACCEPTABLE.into_response();
+    }
+    let Ok(mut encoder) = opus::Encoder::new(48000, opus::Channels::Stereo, opus::Application::Audio) else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let _ = encoder.set_bitrate(opus::Bitrate::Bits(160_000));
+    audio_stream(app, upgrade, Some(encoder))
+}
+
+fn audio_stream(app: Arc<App>, upgrade: WebSocketUpgrade, mut codec: Option<opus::Encoder>) -> Response {
     upgrade.on_upgrade(move |mut socket| async move {
+        // Assemble exact 20 ms frames across arbitrary device callback boundaries.
+        let mut pcm = Vec::with_capacity(8192);
         let mut feed = app.audio.subscribe();
         loop {
             tokio::select! {
@@ -186,9 +204,18 @@ async fn audio(State(app): State<Arc<App>>, upgrade: WebSocketUpgrade) -> Respon
                 },
                 packet = feed.recv() => match packet {
                     Ok(bytes) => {
-                        if socket.send(Message::Binary(bytes)).await.is_err() { break; }
+                        if let Some(encoder) = codec.as_mut() {
+                            pcm.extend(bytes[4..].chunks_exact(2).map(|p| i16::from_le_bytes([p[0], p[1]])));
+                            let mut frames = pcm.chunks_exact(960 * 2);
+                            for frame in &mut frames {
+                                let Ok(packet) = encoder.encode_vec(frame, 1500) else { return };
+                                if socket.send(Message::Binary(packet.into())).await.is_err() { return; }
+                            }
+                            let consumed = pcm.len() - frames.remainder().len();
+                            pcm.drain(..consumed);
+                        } else if socket.send(Message::Binary(bytes)).await.is_err() { break; }
                     }
-                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Lagged(_)) => break,
                     Err(_) => break,
                 }
             }

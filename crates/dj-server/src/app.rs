@@ -45,7 +45,8 @@ impl App {
         let workers = std::thread::available_parallelism().map(|n| n.get() / 2).unwrap_or(2).clamp(1, 4);
         Arc::new(Self {
             engine,
-            audio: broadcast::channel(4).0,
+            // Retain several seconds for clients recovering from network stalls.
+            audio: broadcast::channel(256).0,
             library,
             stems,
             tx,
@@ -88,7 +89,7 @@ impl App {
     pub async fn run_ticker(self: Arc<Self>) {
         let mut tick = tokio::time::interval(Duration::from_micros(1_000_000 / STATE_HZ));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let capacity = self.engine.lock().sample_rate() as usize / 5;
+        let capacity = self.engine.lock().sample_rate() as usize * 2;
         let mut spare = Vec::with_capacity(capacity);
         loop {
             tick.tick().await;

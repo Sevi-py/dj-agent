@@ -513,3 +513,27 @@ fn auto_mix_rejects_a_silent_destination() {
     assert!(!e.apply(Command::AutoMix { outro: true }).ok);
     assert!(e.peek().mix.is_none() && e.deck(A).playing);
 }
+
+#[test]
+fn compatible_grooves_trade_phrases_then_beats() {
+    let mut e = Engine::new(SR);
+    for (deck, key) in [(A, "6B"), (B, "7B")] {
+        load(&mut e, deck, 120.0, 0.0, |_| 0.15);
+        let mut track = e.deck(deck).track.clone().unwrap();
+        track.camelot = Some(key.into());
+        let audio = e.deck(deck).audio.clone().unwrap();
+        e.install_track(deck, track, audio, None);
+    }
+    ok(&mut e, Command::Play { deck: A });
+    ok(&mut e, Command::AutoMix { outro: false });
+    let plan = e.peek().mix.unwrap();
+    assert!(matches!(plan.style, MixStyle::BeatTrade));
+    run(&mut e, (plan.beats - 8.0) / 2.0 + 0.1);
+    for (seconds, side) in [(1.0, 1.), (1.0, -1.), (0.5, 1.), (0.5, -1.), (0.5, 1.), (0.5, -1.)] {
+        assert_eq!(e.peek().crossfader, side);
+        run(&mut e, seconds);
+    }
+    assert!(e.peek().mix.is_none() && e.deck(B).playing && !e.deck(A).playing);
+    assert_eq!(e.peek().crossfader, 1.0);
+    assert_eq!(e.peek().decks[0].echo.wet, 0.0);
+}

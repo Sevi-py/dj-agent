@@ -15,7 +15,7 @@ a human does. Auto DJ plans and performs transitions locally in the audio engine
 
 ## Run
 
-Needs Rust, [Bun](https://bun.sh) and, on Linux, the ALSA headers
+Needs Rust, CMake (for the bundled audio encoder), [Bun](https://bun.sh) and, on Linux, the ALSA headers
 (`alsa-lib-devel` on Fedora, `libasound2-dev` on Debian/Ubuntu).
 
 ```bash
@@ -38,7 +38,9 @@ Leave the incoming deck at its initial position for automatic intro selection, o
 move it to a preferred cue. Auto DJ snaps that position to the nearest beat.
 
 The local planner uses tempo, Camelot key, audio energy and available stems to choose
-a bass swap, filter sweep, vocal relay, echo drop or tempo bridge. On load it measures
+a bass swap, filter sweep, vocal relay, echo drop, tempo bridge or beat trade.
+Beat Trade trades two-beat and one-beat phrases when keys fit, tempos match
+within 3% and both tracks have comparable energy. On load it measures
 the first sustained attack and the end of audible music relative to the song’s own
 level. A tempo bridge shifts the outgoing tempo over eight beats, filters the lows
 and carries an echo across the incoming attack. The new song runs at its native tempo. The panel shows the plan and
