@@ -82,6 +82,9 @@ pub fn router(sessions: Arc<Sessions>, web_dist: Option<PathBuf>) -> Router {
     }
     let public = Router::new()
         .route("/radio", get(|| async { Html(include_str!("radio.html")) }))
+        .route("/radio/chat", post(radio::chat).layer(DefaultBodyLimit::max(16 * 1024)))
+        .route("/radio/call", post(radio::call))
+        .route("/radio/phone", get(|| async { Html(include_str!("../../../calls/call.html")) }))
         .route("/radio/state", get(radio::state))
         .route("/radio/request", post(radio::submit).layer(DefaultBodyLimit::max(2048)))
         .route("/radio/audio", get(audio))

@@ -13,7 +13,7 @@ use crate::app::App;
 
 #[path = "transport.rs"]
 mod transport;
-pub use transport::{configured, moderate, Empty};
+pub use transport::{configured, listen, moderate, Empty};
 
 const MAX_SECONDS: f64 = 600.;
 const MAX_BYTES: usize = 5_000_000;

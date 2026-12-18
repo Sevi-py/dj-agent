@@ -145,7 +145,7 @@ async function call() {
     const mic = await navigator.mediaDevices.getUserMedia({ audio: true })
     mic.getTracks().forEach((t) => t.stop())
     await r.startAudio().catch(() => {})
-    const res = await fetch('call', { method: 'POST', headers: { 'ngrok-skip-browser-warning': '1' } })
+    const res = await fetch('/radio/call', { method: 'POST', headers: { 'ngrok-skip-browser-warning': '1' } })
     const body = await res.json().catch(() => ({}))
     // A restarted line gets a new address, and the tunnel answers for the old one.
     if (res.status === 404) throw new Error('This link has expired. Scan the QR code again.')
@@ -172,6 +172,9 @@ async function call() {
 }
 
 button.addEventListener('click', () => (room ? room.disconnect() : call()))
+if(window.parent!==window) document.querySelector('header a').hidden=true
+if(new URLSearchParams(location.search).has('start')) call()
+window.addEventListener('pagehide',()=>room?.disconnect())
 </script>
 </body>
 </html>

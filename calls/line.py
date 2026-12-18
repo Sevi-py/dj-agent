@@ -46,7 +46,8 @@ load_dotenv(ROOT / ".env")
 log = logging.getLogger("dj-line")
 
 ENGINE = os.environ.get("DJ_ENGINE_URL", f"http://127.0.0.1:{os.environ.get('DJ_PORT', '7878')}").rstrip("/")
-PORT = int(os.environ.get("DJ_CALL_PORT", "7879"))
+HOSTED = os.environ.get("DJ_CALL_HOSTED") == "1"
+PORT = 7879 if HOSTED else int(os.environ.get("DJ_CALL_PORT", "7879"))
 PUBLIC_URL = os.environ.get("DJ_CALL_URL", "").rstrip("/")
 TUNNEL = os.environ.get("DJ_CALL_TUNNEL", "")
 VOICE = os.environ.get("DJ_CALL_VOICE", "derek")
@@ -58,29 +59,28 @@ SILENCE_SECONDS = int(os.environ.get("DJ_CALL_SILENCE_SECONDS", "25"))
 ANSWER_SECONDS = 10
 REQUESTS_PER_CALL = 3
 
-AGENT_NAME = "dj-line"
-ROOM_PREFIX = "dj-call-"
+AGENT_NAME = "relay-hosted" if HOSTED else "dj-line"
+ROOM_PREFIX = "relay-hosted-" if HOSTED else "dj-call-"
 REPORT_SECONDS = 5
 
 INSTRUCTIONS = """You are the request host at a live party, picking up calls from guests who want to hear a song. \
 You are warm, quick and a little cheeky. The music is loud, so keep every reply to one or two short sentences.
 
 How a call goes:
-- Find out which song they want, then call request_song with it right away. It tells you whether it's in the library. \
-Never say you have a song, don't have it or put it on the list before a tool told you so.
-- If several songs could be meant, ask which one. If it isn't there, say so and offer one or two of the suggestions.
-- If they name only an artist or a mood, use search_songs and suggest something from the results.
-- If they mention their name or a dedication before you request the song, pass it on. Don't ask for it.
-- If they ask what's playing, call whats_playing every time, even if you looked before. Say the title and artist.
-- Once it's on the list, tell them it's coming up when it fits the mix, then say goodbye. Never promise a time.
-- When you have both said goodbye, or they have nothing else to ask for, call end_call.
+- For a genre, artist, vague idea or mood, use search_songs. Offer two or three real options and ask which they like.
+- If the caller names a song, use search_songs to check it first. If you are unsure, ask which one they mean.
+- Confirm the complete selection before submitting. If the caller chooses an option you just offered, that counts.
+- Only after confirmation, call request_song with the exact title and artist or request_mix for a transition, effect or mashup. Send only the new musical request, no names, history, previous requests or personal details. Never submit the same pick twice.
+- Never say you have a song, don't have it or submitted a request before a tool told you so. The moderator chooses when it fits. Never promise a time.
+- If they ask what's playing, use whats_playing for fresh information.
+- After a request, acknowledge it and ask what else they want to hear. Stay on the line. Say goodbye and call end_call only when the caller says they're finished.
 
 This is an old-fashioned telephone line: sound only. Screen sharing and video don't exist here and can never be turned \
 on, so never suggest, offer or ask for them. "This", "that", "play" and "show" are always about the music. \
 If a guest asks whether you can see something, your whole answer is: "Nope, I can only hear you. What do you want to hear?"
 Speak in plain words. No humming, moaning, sighing, "mmm", "ooh" or "aah".
 
-For a transition, effect, mashup, vibe or creative idea call request_mix with the complete musical idea instead of request_song. You can look up songs and request music. You can't skip, stop or change the volume. Say so if they ask.
+You can look up songs and request music. You can't skip, stop or change the volume. Say so if they ask.
 Song titles may be in German or other languages. Say them as well as you can."""
 
 
@@ -118,8 +118,10 @@ def score(query: list[str], track: dict) -> float:
     return max(ratio, sum(h if h > 0.7 else 0.0 for h in hits) / len(hits))
 
 
-def playable(track: dict) -> bool:
-    return track["analyzed"] and track["bpm"] > 0 and 0 < track["duration"] <= 600
+async def catalog() -> list[dict]:
+    state = await engine("GET", "/radio/state")
+    playing = {d["track"] for d in state["live"]}
+    return [t for t in state["tracks"] if t["track_id"] not in playing]
 
 
 def brief(track: dict) -> dict:
@@ -128,7 +130,6 @@ def brief(track: dict) -> dict:
 
 def ranked(tracks: list[dict], query: str) -> list[tuple[float, dict]]:
     """Songs that could be meant, best first."""
-    tracks = [t for t in tracks if playable(t)]
     heard = words(query)
     heard = [w for w in heard if w not in FILLER] or heard
     if not heard:
@@ -154,9 +155,9 @@ class Booth(Agent):
         """Look up songs in tonight's library. Best match first.
 
         Args:
-            query: title, artist or both, as the guest said it. Leave it empty for a few suggestions.
+            query: genre, title, artist or both, as the guest said it. Leave it empty for a few suggestions.
         """
-        tracks = await engine("GET", "/api/tracks")
+        tracks = await catalog()
         found = [t for _, t in ranked(tracks, query)][:6]
         log.info("search %r: %s", query, [t["title"] for t in found])
         if found:
@@ -165,20 +166,13 @@ class Booth(Agent):
 
     @staticmethod
     def suggest(tracks: list[dict]) -> list[dict]:
-        songs = [t for t in tracks if playable(t)]
-        return random.sample(songs, min(4, len(songs)))
+        return random.sample(tracks, min(4, len(tracks)))
 
     @function_tool
-    async def request_song(self, song: str, name: str = "", dedication: str = "") -> dict:
-        """Put a song on the DJ's request list. Also finds it, so there's no need to search first.
-
-        Args:
-            song: title and artist, as far as the guest said them
-            name: the guest's first name, if they gave it
-            dedication: a short dedication or reason, if they gave one
-        """
+    async def request_song(self, song: str) -> dict:
+        """Submit only the caller's confirmed song, using its exact title and artist."""
         # Takes the song by name because the model would sometimes make up an id.
-        tracks = await engine("GET", "/api/tracks")
+        tracks = await catalog()
         found = ranked(tracks, song) if words(song) else []
         track = pick(found)
         log.info("request %r: %s", song, track and track["title"])
@@ -188,13 +182,13 @@ class Booth(Agent):
             return {"requested": False, "not_in_library": True, "suggestions": [brief(t) for t in self.suggest(tracks)]}
         if self.requested >= REQUESTS_PER_CALL:
             raise ToolError(f"This guest already has {REQUESTS_PER_CALL} songs on the list. That's the limit per call.")
-        await engine("POST", "/radio/request", {"track": track["id"], "text": f"{song} {dedication}"})
+        await engine("POST", "/radio/request", {"track": track["track_id"], "text": track["title"]})
         self.requested += 1
         return {"requested": True, **brief(track)}
 
     @function_tool
     async def request_mix(self, idea: str) -> dict:
-        """Submit a musical idea including any songs, transitions or mashup roles."""
+        """Submit only the confirmed musical idea including any songs, transitions or mashup roles."""
         if self.requested >= REQUESTS_PER_CALL:
             raise ToolError("That's the limit for this call.")
         await engine("POST", "/radio/request", {"text": idea[:240]})
@@ -203,13 +197,9 @@ class Booth(Agent):
 
     @function_tool
     async def whats_playing(self) -> dict:
-        """The song playing right now and the next one. It changes, so look it up every time you are asked."""
-        state, dj = await asyncio.gather(engine("GET", "/api/state"), engine("GET", "/api/agent"))
-        on = [brief(d["track"]) for d in state["decks"] if d["track"] and d["playing"]]
-        log.info("what's playing: %s", [t["title"] for t in on] or "nothing")
-        if not on:
-            return {"playing": [], "note": "The music is paused right now."}
-        return {"playing": on, "next": [q["title"] for q in dj["queue"][:1] if q["armed"]]}
+        """What is playing right now."""
+        state = await engine("GET", "/radio/state")
+        return {"playing": [brief(t) for t in state["live"]]}
 
     @function_tool
     async def end_call(self) -> str:
@@ -242,7 +232,7 @@ async def answer(ctx: JobContext) -> None:
         return  # gave up before the call connected
     terms: list[str] = []
     with contextlib.suppress(Exception):
-        tracks = await engine("GET", "/api/tracks")
+        tracks = await catalog()
         terms = list(dict.fromkeys(v for t in tracks for v in (t.get("artist"), t["title"]) if v))[:200]
     session = AgentSession(
         llm=mazed.realtime.RealtimeModel(voice=VOICE, keyterms=terms, participant_identity=caller.identity)
@@ -431,33 +421,39 @@ async def main() -> None:
     # Stopped by a process manager: still take the tunnel down.
     asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, asyncio.current_task().cancel)
     missing = [k for k in ("MAZED_API_KEY", "LIVEKIT_URL", "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET") if not os.environ.get(k)]
-    if TUNNEL and TUNNEL not in TUNNELS:
+    if not HOSTED and TUNNEL and TUNNEL not in TUNNELS:
         sys.exit(f"DJ_CALL_TUNNEL must be one of: {', '.join(TUNNELS)}")
     if missing:
         sys.exit(f"Add {', '.join(missing)} to {ROOT / '.env'} (see docs/CALLS.md).")
     process = None
     async with api.LiveKitAPI() as lk:
         line = Line(lk)
-        app = web.Application(client_max_size=1024)
-        app.add_routes([web.get("/", line.radio), web.get("/radio", line.radio),
-                        web.get("/radio/audio", line.radio), web.get("/radio/state", line.radio),
-                        web.post("/radio/request", line.radio), web.get("/phone", line.page),
-                        web.post("/call", line.call)])
+        app = web.Application(client_max_size=16 * 1024)
+        app.router.add_post("/call", line.call)
+        if not HOSTED:
+            app.add_routes([
+                web.get("/", line.radio), web.get("/radio", line.radio),
+                web.get("/radio/audio", line.radio), web.get("/radio/state", line.radio),
+                web.post("/radio/chat", line.radio), web.post("/radio/request", line.radio),
+                web.get("/phone", line.page), web.get("/radio/phone", line.page),
+                web.post("/radio/call", line.call),
+            ])
         runner = web.AppRunner(app, access_log=None)
         await runner.setup()
         await web.TCPSite(runner, "127.0.0.1", PORT).start()
+        reporting = None
         try:
-            url = PUBLIC_URL
-            if not url:
-                url, process = await tunnel()
-            log.info("guests can call at %s", url)
-            reporting = asyncio.create_task(report(url))
-            try:
-                await server.run()
-            finally:
-                reporting.cancel()
-                await server.aclose()
+            if not HOSTED:
+                url = PUBLIC_URL
+                if not url:
+                    url, process = await tunnel()
+                log.info("guests can call at %s", url)
+                reporting = asyncio.create_task(report(url))
+            await server.run()
         finally:
+            if reporting:
+                reporting.cancel()
+            await server.aclose()
             if process and process.returncode is None:
                 process.terminate()
             await runner.cleanup()

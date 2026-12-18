@@ -12,6 +12,7 @@ COPY Cargo.toml Cargo.lock ./
 COPY .cargo .cargo
 COPY crates crates
 COPY prompts prompts
+COPY calls/call.html calls/call.html
 RUN cargo build --release --locked -p dj-server
 
 FROM debian:bookworm-slim
@@ -24,6 +25,7 @@ WORKDIR /app
 COPY --from=server /src/target/release/dj-server /usr/local/bin/dj-server
 COPY --from=web /web/dist apps/web/dist
 COPY stems stems
+COPY calls/line.py calls/line.py
 COPY scripts/sync_drive.py scripts/docker-entrypoint.sh scripts/
 # Songs, stems, analysis and downloaded models all live in the /data volume.
 ENV DJ_HOST=0.0.0.0 DJ_PORT=7878 DJ_LIBRARY_DIR=/data/library DJ_DATA_DIR=/data/cache \

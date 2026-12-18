@@ -179,14 +179,24 @@ async fn complete_with(
 }
 
 pub async fn moderate(messages: Vec<Value>) -> Result<Value> {
+    radio_completion(messages, &LIMITER, 8192).await
+}
+
+// Guest conversations cannot exhaust the conductor's hourly planning allowance.
+pub async fn listen(messages: Vec<Value>) -> Result<Value> {
+    static CHAT: Limiter = Limiter::new();
+    radio_completion(messages, &CHAT, 1200).await
+}
+
+async fn radio_completion(messages: Vec<Value>, limiter: &Limiter, tokens:u64) -> Result<Value> {
     let config = Config::from_lookup(env)?;
     let body = json!({
         "model":"deepseek/deepseek-v4.1-flash-1214",
         "provider":{"sort":"throughput","quantizations":["fp16","bf16","fp32","unknown"]},
-        "messages":messages, "stream":true, "max_tokens":config.max_tokens.min(8192),
+        "messages":messages, "stream":true, "max_tokens":config.max_tokens.min(tokens),
         "response_format":{"type":"json_object"}, "reasoning":{"enabled":false}
     });
-    let reply = send(&config, &LIMITER, body, |_| {}).await?;
+    let reply = send(&config, limiter, body, |_| {}).await?;
     Ok(serde_json::from_str(reply["content"].as_str().context("missing radio plan")?)?)
 }
 

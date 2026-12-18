@@ -1,4 +1,6 @@
 //! Anonymous intake is separate from the conductor. Only validated groups reach its booth.
+mod chat;
+pub use chat::{call, chat};
 mod recovery;
 #[cfg(test)]
 mod tests;

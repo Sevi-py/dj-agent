@@ -11,7 +11,7 @@
 
 ## Shape the next track
 
-Open [Relay Radio](https://dj.sevi.sh/radio) and press **Tune in**. Share the link with friends and try steering the set together. You can pick a track from the song library, type a request, or tap the mic in a supported browser.
+Open [Relay Radio](https://dj.sevi.sh/radio) and press **Tune in**. Share the link with friends and try steering the set together. You can pick a track from the song library, chat privately for suggestions, or tap **Call DJ** for a two-way voice conversation. Confirm your choice to send just that request to the station.
 
 You don’t need to know a song title. Try asking for a change in the room.
 
