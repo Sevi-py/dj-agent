@@ -39,6 +39,8 @@ MAX_PEAK = 0.999
 # The vocal model's own config uses non-overlapping windows; two windows per sample hide the seams.
 VOCAL_OVERLAP = 2
 DEMUCS_SHIFTS = 2
+# Half precision where torch considers it safe: much faster on a GPU, no audible difference.
+MIXED_PRECISION = True
 DEMUCS_BAG = 4
 
 # MP4/AAC files carry encoder delay in an edit list. The DJ engine's decoder does not trim it, so
@@ -184,25 +186,41 @@ def free_gpu():
         pass
 
 
-def run_model(model, wav, work_dir, model_dir, names, on_loaded, **params):
-    """Run one audio-separator model and return {output name: path}."""
+# Loaded models by name. Looked up in globals() so they survive this file being run again in the
+# same Colab kernel, which is how every further track of a session is processed.
+LOADED = globals().get("LOADED", {})
+
+
+def load_separator(model, model_dir, params):
     import logging
 
     from audio_separator.separator import Separator
 
-    separator = Separator(
-        log_level=logging.WARNING, model_file_dir=model_dir, output_dir=work_dir, output_format="WAV",
-        normalization_threshold=1.0, amplification_threshold=0.0, sample_rate=MODEL_RATE,
-        use_soundfile=True, **params
-    )
-    try:
+    key = json.dumps([model, model_dir, MIXED_PRECISION, params], sort_keys=True)
+    if key not in LOADED:
+        separator = Separator(
+            log_level=logging.WARNING, model_file_dir=model_dir, output_dir=model_dir, output_format="WAV",
+            normalization_threshold=1.0, amplification_threshold=0.0, sample_rate=MODEL_RATE,
+            use_soundfile=True, use_autocast=MIXED_PRECISION, **params
+        )
         separator.load_model(model_filename=model)
+        LOADED[key] = separator
+    return LOADED[key]
+
+
+def run_model(model, wav, work_dir, model_dir, names, on_loaded, **params):
+    """Run one audio-separator model and return {output name: path}."""
+    try:
+        separator = load_separator(model, model_dir, params)
+        separator.output_dir = separator.model_instance.output_dir = work_dir
         on_loaded()
         separator.separate(wav, custom_output_names=names)
     except SystemExit as exc:  # audio-separator exits the process on a broken checkpoint
         raise RuntimeError("%s could not be loaded (see the log above)" % model) from exc
+    except Exception:
+        LOADED.clear()  # do not reuse a model that just failed, e.g. out of memory
+        raise
     finally:
-        del separator
         free_gpu()
     paths = {name: os.path.join(work_dir, name + ".wav") for name in set(names.values())}
     missing = sorted(name for name, path in paths.items() if not os.path.isfile(path))
@@ -211,7 +229,7 @@ def run_model(model, wav, work_dir, model_dir, names, on_loaded, **params):
     return paths
 
 
-def separate(input_path, out_dir, fmt="ogg", model_dir=DEFAULT_MODEL_DIR):
+def separate(input_path, out_dir, fmt="ogg", model_dir=DEFAULT_MODEL_DIR, require_gpu=False):
     if fmt not in ("ogg", "flac"):
         raise ValueError("format must be ogg or flac, not %r" % (fmt,))
     if not os.path.isfile(input_path):
@@ -225,7 +243,14 @@ def separate(input_path, out_dir, fmt="ogg", model_dir=DEFAULT_MODEL_DIR):
     import soundfile as sf
     import torch
 
-    device = torch.cuda.get_device_name(0) if torch.cuda.is_available() else "cpu"
+    if not torch.cuda.is_available():
+        if require_gpu:
+            raise RuntimeError("this Colab VM has no usable GPU")
+        device = "cpu"
+    else:
+        device = torch.cuda.get_device_name(0)
+        torch.backends.cuda.matmul.allow_tf32 = True
+        torch.backends.cudnn.allow_tf32 = True
     print("device: " + device, flush=True)
 
     with tempfile.TemporaryDirectory(prefix=".work-", dir=out_dir) as work:
@@ -301,6 +326,7 @@ def separate(input_path, out_dir, fmt="ogg", model_dir=DEFAULT_MODEL_DIR):
         "gain": gain,  # applied to all stems alike to avoid clipping; 1.0 = untouched
         "stems": files,
         "device": device,
+        "mixed_precision": MIXED_PRECISION,
         "created_at": int(time.time()),
         "processing_seconds": round(time.time() - started, 1),
     }
@@ -312,14 +338,18 @@ def separate(input_path, out_dir, fmt="ogg", model_dir=DEFAULT_MODEL_DIR):
 
 def main():
     job = globals().get("JOB")
-    if job is None:
+    on_colab = job is not None
+    if not on_colab:
         parser = argparse.ArgumentParser(description="Split a track into vocals, drums and inst stems.")
         parser.add_argument("--input", required=True)
         parser.add_argument("--out-dir", required=True)
         parser.add_argument("--format", choices=["ogg", "flac"], default="ogg")
         parser.add_argument("--model-dir", default=os.path.expanduser("~/.cache/djagent/models"))
         job = vars(parser.parse_args())
-    separate(job["input"], job["out_dir"], job.get("format", "ogg"), job.get("model_dir", DEFAULT_MODEL_DIR))
+    separate(
+        job["input"], job["out_dir"], job.get("format", "ogg"), job.get("model_dir", DEFAULT_MODEL_DIR),
+        require_gpu=on_colab,
+    )
 
 
 if __name__ == "__main__":
