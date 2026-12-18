@@ -648,7 +648,7 @@ async fn http_and_websocket_contract() {
     b.answers(|_, _| Ok(say("Hi.")));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    tokio::spawn(axum::serve(listener, crate::http::router(b.app.clone(), None)).into_future());
+    tokio::spawn(axum::serve(listener, crate::http::router(crate::sessions::Sessions::shared(b.app.clone()), None)).into_future());
     let send = |method: &'static str, body: &'static str| async move {
         let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
         let len = body.len();

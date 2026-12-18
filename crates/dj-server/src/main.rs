@@ -2,6 +2,7 @@ mod agent;
 mod app;
 mod http;
 mod library;
+mod sessions;
 mod stems;
 
 use std::net::SocketAddr;
@@ -31,10 +32,13 @@ async fn main() -> Result<()> {
     let library = library::Library::new(env_path("DJ_LIBRARY_DIR", root.join("library")), data_dir.clone())?;
 
     // The engine runs at the output device's native rate to avoid OS resampling.
-    let sample_rate = output::probe_output().map(|i| i.sample_rate).unwrap_or(48_000);
+    // With a login everyone has their own engine and listens in the browser.
+    let password = std::env::var("DJ_PASSWORD").ok().filter(|p| !p.is_empty());
+    let device = if password.is_none() { output::probe_output() } else { None };
+    let sample_rate = device.map(|i| i.sample_rate).unwrap_or(sessions::SAMPLE_RATE);
     let engine = Arc::new(Mutex::new(Engine::new(sample_rate)));
-    output::start(engine.clone())?;
-    {
+    if password.is_none() {
+        output::start(engine.clone())?;
         let e = engine.lock();
         tracing::info!(sample_rate, device = e.audio_device.as_deref().unwrap_or("none"), "audio engine running");
     }
@@ -44,8 +48,13 @@ async fn main() -> Result<()> {
 
     let app = app::App::new(engine, library, stems);
     app.rescan()?;
-    tokio::spawn(app.clone().run_ticker());
-    tokio::spawn(agent::run(app.clone()));
+    #[cfg(unix)]
+    tokio::spawn(rescan_on_hangup(app.clone()));
+    let sessions = match password {
+        Some(password) => sessions::Sessions::private(app.clone(), password),
+        None => sessions::Sessions::shared(app.clone()),
+    };
+    tokio::spawn(sessions.clone().run());
 
     let dist = env_path("DJ_WEB_DIST", root.join("apps/web/dist"));
     let dist = dist.join("index.html").exists().then_some(dist);
@@ -61,7 +70,7 @@ async fn main() -> Result<()> {
     let listener = listener.tap_io(|tcp| {
         let _ = tcp.set_nodelay(true);
     });
-    axum::serve(listener, http::router(app.clone(), dist))
+    axum::serve(listener, http::router(sessions, dist))
         .with_graceful_shutdown(async {
             shutdown_signal().await;
         })
@@ -76,6 +85,18 @@ async fn main() -> Result<()> {
         Ok(Ok(())) => {}
     }
     Ok(())
+}
+
+/// SIGHUP rescans the library, for tools that add songs to the folder.
+#[cfg(unix)]
+async fn rescan_on_hangup(app: Arc<app::App>) {
+    use tokio::signal::unix::{signal, SignalKind};
+    let Ok(mut hangup) = signal(SignalKind::hangup()) else { return };
+    while hangup.recv().await.is_some() {
+        if let Err(e) = app.rescan() {
+            tracing::warn!("rescan failed: {e:#}");
+        }
+    }
 }
 
 async fn shutdown_signal() {

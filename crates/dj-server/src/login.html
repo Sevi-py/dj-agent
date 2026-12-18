@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>DJ Agent</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; min-height: 100dvh; display: grid; place-items: center; background: #0b0b0d; color: #ededf0; font: 16px/1.5 system-ui, sans-serif; }
+  form { width: min(20rem, calc(100vw - 3rem)); display: grid; gap: .75rem; }
+  h1 { margin: 0 0 .5rem; font-size: 1.25rem; font-weight: 600; }
+  label { font-size: .875rem; color: #a1a1aa; }
+  input, button { font: inherit; padding: .625rem .75rem; border-radius: .5rem; border: 1px solid #2e2e33; background: #151518; color: inherit; }
+  button { background: #ededf0; color: #0b0b0d; border: 0; font-weight: 600; cursor: pointer; }
+  :focus-visible { outline: 2px solid #8b8bf5; outline-offset: 2px; }
+  p { margin: 0; font-size: .875rem; color: #ff8f8f; }
+</style>
+<form method="post" action="/login">
+  <h1>DJ Agent</h1>
+  <label for="password">Password</label>
+  <input id="password" name="password" type="password" autocomplete="current-password" required autofocus>
+  <!--error-->
+  <button>Sign in</button>
+</form>
+</html>

@@ -2,7 +2,7 @@
 //! from its callback. If no device is available (headless server, CI), a timer
 //! thread renders into the void so the engine clock and UI keep working.
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -64,7 +64,7 @@ pub fn start(engine: SharedEngine) -> Result<()> {
                 e.audio_ok = false;
                 e.audio_device = None;
             }
-            start_silent(engine);
+            start_silent(&engine);
             Ok(())
         }
     }
@@ -128,17 +128,20 @@ where
     Ok(stream)
 }
 
-fn start_silent(engine: SharedEngine) {
+/// Run an engine without an output device until its last owner drops it.
+pub fn start_silent(engine: &SharedEngine) {
+    let engine: Weak<Mutex<Engine>> = Arc::downgrade(engine);
     thread::Builder::new()
         .name("audio-silent".into())
         .spawn(move || {
-            let sr = engine.lock().sample_rate() as f64;
+            let Some(sr) = engine.upgrade().map(|e| e.lock().sample_rate() as f64) else { return };
             const N: usize = 512;
             let mut buf = vec![[0.0f32; 2]; N];
             let period = Duration::from_secs_f64(N as f64 / sr);
             let mut next = Instant::now();
-            loop {
+            while let Some(engine) = engine.upgrade() {
                 engine.lock().render(&mut buf);
+                drop(engine);
                 next += period;
                 let now = Instant::now();
                 if next > now {

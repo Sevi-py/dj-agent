@@ -2,6 +2,7 @@
 // or the in-browser mock engine. Incoming messages fan out to the zustand store (state,
 // activity log) and the TanStack Query cache (library, jobs).
 
+import { api } from './api'
 import { receiveAgent, resetAgentLink } from './agent'
 import { MOCK_MODE, wsUrl } from './config'
 import { mockEngine } from './mock/engine'
@@ -86,6 +87,8 @@ class EngineConnection {
     }
     ws.onclose = () => {
       if (this.ws === ws) this.ws = null
+      // Browsers hide why a socket failed. An expired login shows up here and leads to the login page.
+      if (this.attempt > 0) api.jobs().catch(() => {})
       resetAgentLink()
       for (const [id, p] of this.pending) {
         window.clearTimeout(p.timer)

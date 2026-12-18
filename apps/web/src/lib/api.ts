@@ -26,6 +26,7 @@ function errorText(body: string): string {
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(apiUrl(path), init)
   if (!res.ok) {
+    if (res.status === 401) window.location.assign('/login')
     let msg = `${res.status} ${res.statusText}`
     try {
       const text = await res.text()
@@ -67,11 +68,16 @@ export const api = {
     if (MOCK_MODE) return delay(mockEngine().separate(trackId))
     return request(`/api/tracks/${encodeURIComponent(trackId)}/stems`, { method: 'POST' })
   },
-  upload(files: File[]): Promise<Track[]> {
+  async upload(files: File[]): Promise<Track[]> {
     if (MOCK_MODE) return delay(mockEngine().upload(files.map((f) => f.name)), 600)
-    const form = new FormData()
-    for (const f of files) form.append('file', f, f.name)
-    return request('/api/tracks/upload', { method: 'POST', body: form })
+    let tracks: Track[] = []
+    // One request per song: proxies such as Cloudflare limit the size of a request.
+    for (const f of files) {
+      const form = new FormData()
+      form.append('file', f, f.name)
+      tracks = await request('/api/tracks/upload', { method: 'POST', body: form })
+    }
+    return tracks
   },
   rescan(): Promise<Track[]> {
     if (MOCK_MODE) return delay(mockEngine().getTracks(), 400)

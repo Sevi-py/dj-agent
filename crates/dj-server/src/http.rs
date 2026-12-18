@@ -7,9 +7,9 @@ use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{DefaultBodyLimit, Multipart, Path, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
-use axum::response::{IntoResponse, Response};
+use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::{Extension, Form, Json, Router};
 use dj_core::library::{ClientMessage, Job, ServerMessage, StemBackendInfo, Track};
 use dj_core::protocol::{Command, CommandResult, EngineState};
 use futures_util::{SinkExt, StreamExt};
@@ -20,6 +20,7 @@ use tower_http::services::{ServeDir, ServeFile};
 
 use crate::agent::AgentState;
 use crate::app::App;
+use crate::sessions::Sessions;
 
 const MAX_UPLOAD: usize = 300 * 1024 * 1024;
 
@@ -39,7 +40,7 @@ fn internal(e: impl std::fmt::Display) -> ApiError {
     ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
 }
 
-pub fn router(app: Arc<App>, web_dist: Option<PathBuf>) -> Router {
+pub fn router(sessions: Arc<Sessions>, web_dist: Option<PathBuf>) -> Router {
     let cors = CorsLayer::new()
         .allow_origin(AllowOrigin::predicate(|origin: &HeaderValue, _| {
             origin.to_str().map(is_trusted_origin).unwrap_or(false)
@@ -48,7 +49,6 @@ pub fn router(app: Arc<App>, web_dist: Option<PathBuf>) -> Router {
         .allow_headers(Any);
 
     let api = Router::new()
-        .route("/health", get(|| async { Json(serde_json::json!({ "ok": true })) }))
         .route("/state", get(state))
         .route("/command", post(command))
         .route("/commands", post(commands))
@@ -69,7 +69,7 @@ pub fn router(app: Arc<App>, web_dist: Option<PathBuf>) -> Router {
         .layer(CompressionLayer::new())
         .layer(middleware::from_fn(guard_origin))
         .layer(cors)
-        .with_state(app);
+        .layer(middleware::from_fn_with_state(sessions.clone(), choose_decks));
 
     let mut router = Router::new().nest("/api", api);
     if let Some(dist) = web_dist {
@@ -77,6 +77,50 @@ pub fn router(app: Arc<App>, web_dist: Option<PathBuf>) -> Router {
         router = router.fallback_service(ServeDir::new(dist).fallback(index));
     }
     router
+        .layer(middleware::from_fn_with_state(sessions.clone(), require_login))
+        .route("/api/health", get(|| async { Json(serde_json::json!({ "ok": true })) }))
+        .route("/login", get(|| async { Html(LOGIN) }).post(login))
+        .with_state(sessions)
+}
+
+// ---------------------------------------------------------------- login
+
+const LOGIN: &str = include_str!("login.html");
+
+#[derive(serde::Deserialize)]
+struct Login {
+    password: String,
+}
+
+async fn login(State(sessions): State<Arc<Sessions>>, headers: HeaderMap, Form(form): Form<Login>) -> Response {
+    let secure = headers.get("x-forwarded-proto").is_some_and(|p| p == "https");
+    match sessions.login(&form.password, secure) {
+        Some(cookie) => ([(header::SET_COOKIE, cookie)], Redirect::to("/")).into_response(),
+        None => {
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            let page = LOGIN.replace("<!--error-->", "<p role=\"alert\">Wrong password. Try again.</p>");
+            (StatusCode::UNAUTHORIZED, Html(page)).into_response()
+        }
+    }
+}
+
+async fn require_login(State(sessions): State<Arc<Sessions>>, req: Request, next: Next) -> Response {
+    if sessions.signed_in(req.headers()) {
+        next.run(req).await
+    } else if req.uri().path().starts_with("/api/") {
+        ApiError(StatusCode::UNAUTHORIZED, "sign in first".into()).into_response()
+    } else {
+        Redirect::to("/login").into_response()
+    }
+}
+
+/// Hand every request the decks of its session.
+async fn choose_decks(State(sessions): State<Arc<Sessions>>, mut req: Request, next: Next) -> Response {
+    let Some(app) = sessions.app(req.headers()) else {
+        return ApiError(StatusCode::UNAUTHORIZED, "sign in first".into()).into_response();
+    };
+    req.extensions_mut().insert(app);
+    next.run(req).await
 }
 
 // ---------------------------------------------------------------- origin guard
@@ -108,23 +152,23 @@ async fn guard_origin(headers: HeaderMap, req: Request, next: Next) -> Response 
 
 // ---------------------------------------------------------------- handlers
 
-async fn state(State(app): State<Arc<App>>) -> Json<EngineState> {
+async fn state(Extension(app): Extension<Arc<App>>) -> Json<EngineState> {
     Json(app.engine.lock().peek())
 }
 
-async fn command(State(app): State<Arc<App>>, Json(cmd): Json<Command>) -> Json<CommandResult> {
+async fn command(Extension(app): Extension<Arc<App>>, Json(cmd): Json<Command>) -> Json<CommandResult> {
     Json(app.execute(cmd))
 }
 
-async fn commands(State(app): State<Arc<App>>, Json(cmds): Json<Vec<Command>>) -> Json<Vec<CommandResult>> {
+async fn commands(Extension(app): Extension<Arc<App>>, Json(cmds): Json<Vec<Command>>) -> Json<Vec<CommandResult>> {
     Json(cmds.into_iter().map(|c| app.execute(c)).collect())
 }
 
-async fn agent_activity(State(app): State<Arc<App>>) -> impl IntoResponse {
+async fn agent_activity(Extension(app): Extension<Arc<App>>) -> impl IntoResponse {
     ([(header::CACHE_CONTROL, "no-store")], Json(app.agent.activity()))
 }
 
-async fn agent_state(State(app): State<Arc<App>>) -> Json<AgentState> {
+async fn agent_state(Extension(app): Extension<Arc<App>>) -> Json<AgentState> {
     Json(app.agent.state())
 }
 
@@ -135,7 +179,7 @@ enum AgentRequest {
     Enabled { enabled: bool },
 }
 
-async fn agent(State(app): State<Arc<App>>, body: axum::body::Bytes) -> Result<Json<AgentState>, ApiError> {
+async fn agent(Extension(app): Extension<Arc<App>>, body: axum::body::Bytes) -> Result<Json<AgentState>, ApiError> {
     let request = serde_json::from_slice(&body)
         .map_err(|_| bad_request("expected {\"message\": string} or {\"enabled\": boolean}"))?;
     match request {
@@ -148,11 +192,11 @@ async fn schema() -> Json<serde_json::Value> {
     Json(serde_json::to_value(schemars::schema_for!(Command)).unwrap_or_default())
 }
 
-async fn tracks(State(app): State<Arc<App>>) -> Json<Vec<Track>> {
+async fn tracks(Extension(app): Extension<Arc<App>>) -> Json<Vec<Track>> {
     Json(app.library.tracks())
 }
 
-async fn waveform(State(app): State<Arc<App>>, Path(id): Path<String>) -> Result<Response, ApiError> {
+async fn waveform(Extension(app): Extension<Arc<App>>, Path(id): Path<String>) -> Result<Response, ApiError> {
     // Only ids the library knows, so `id` can never be used as a path.
     if app.library.get(&id).is_none() {
         return Err(ApiError(StatusCode::NOT_FOUND, "unknown track".into()));
@@ -164,16 +208,16 @@ async fn waveform(State(app): State<Arc<App>>, Path(id): Path<String>) -> Result
     Ok(([(header::CONTENT_TYPE, "application/json")], bytes).into_response())
 }
 
-async fn separate(State(app): State<Arc<App>>, Path(id): Path<String>) -> Result<Json<Job>, ApiError> {
+async fn separate(Extension(app): Extension<Arc<App>>, Path(id): Path<String>) -> Result<Json<Job>, ApiError> {
     app.start_stems(&id).map(Json).map_err(bad_request)
 }
 
-async fn rescan(State(app): State<Arc<App>>) -> Result<Json<Vec<Track>>, ApiError> {
+async fn rescan(Extension(app): Extension<Arc<App>>) -> Result<Json<Vec<Track>>, ApiError> {
     app.rescan().map_err(internal)?;
     Ok(Json(app.library.tracks()))
 }
 
-async fn upload(State(app): State<Arc<App>>, mut form: Multipart) -> Result<Json<Vec<Track>>, ApiError> {
+async fn upload(Extension(app): Extension<Arc<App>>, mut form: Multipart) -> Result<Json<Vec<Track>>, ApiError> {
     let mut saved = 0;
     while let Some(field) = form.next_field().await.map_err(bad_request)? {
         let Some(name) = field.file_name().map(str::to_string) else { continue };
@@ -188,26 +232,26 @@ async fn upload(State(app): State<Arc<App>>, mut form: Multipart) -> Result<Json
     Ok(Json(app.library.tracks()))
 }
 
-async fn jobs(State(app): State<Arc<App>>) -> Json<Vec<Job>> {
+async fn jobs(Extension(app): Extension<Arc<App>>) -> Json<Vec<Job>> {
     Json(app.jobs())
 }
 
-async fn stem_backend(State(app): State<Arc<App>>) -> Json<StemBackendInfo> {
+async fn stem_backend(Extension(app): Extension<Arc<App>>) -> Json<StemBackendInfo> {
     Json(app.stems.info().await)
 }
 
-async fn stop_stems(State(app): State<Arc<App>>) -> Result<Json<serde_json::Value>, ApiError> {
+async fn stop_stems(Extension(app): Extension<Arc<App>>) -> Result<Json<serde_json::Value>, ApiError> {
     app.stems.stop_session().await.map_err(internal)?;
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
 // ---------------------------------------------------------------- websocket
 
-async fn audio(State(app): State<Arc<App>>, upgrade: WebSocketUpgrade) -> Response {
+async fn audio(Extension(app): Extension<Arc<App>>, upgrade: WebSocketUpgrade) -> Response {
     audio_stream(app, upgrade, None)
 }
 
-async fn compressed_audio(State(app): State<Arc<App>>, upgrade: WebSocketUpgrade) -> Response {
+async fn compressed_audio(Extension(app): Extension<Arc<App>>, upgrade: WebSocketUpgrade) -> Response {
     if app.engine.lock().sample_rate() != 48000 {
         return StatusCode::NOT_ACCEPTABLE.into_response();
     }
@@ -250,7 +294,7 @@ fn audio_stream(app: Arc<App>, upgrade: WebSocketUpgrade, mut codec: Option<opus
     })
 }
 
-async fn ws(State(app): State<Arc<App>>, upgrade: WebSocketUpgrade) -> Response {
+async fn ws(Extension(app): Extension<Arc<App>>, upgrade: WebSocketUpgrade) -> Response {
     upgrade.on_upgrade(move |socket| client(app, socket))
 }
 

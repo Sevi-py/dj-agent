@@ -4,6 +4,10 @@ The Rust server (`crates/dj-server`) listens on `http://127.0.0.1:7878` by defau
 Types live in `crates/dj-core/src/protocol.rs` + `library.rs` and are mirrored in
 `apps/web/src/lib/protocol.ts`.
 
+With `DJ_PASSWORD` set, everything except `/api/health` needs the cookie from `POST /login` (form field
+`password`) and answers 401 without it. Commands, state, audio and the AI DJ then belong to that cookie's
+session. The library, stems and jobs are shared.
+
 ## HTTP
 
 | Method | Path | Body / Result |

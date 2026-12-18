@@ -2,7 +2,7 @@
 //! uses the same decoder and installs validated performances under the engine lock.
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
@@ -50,12 +50,18 @@ pub struct App {
     pub agent: Agent,
     /// Pre-serialized `ServerMessage`s fanned out to every WebSocket client.
     pub tx: broadcast::Sender<Arc<str>>,
-    jobs: Mutex<Vec<Job>>,
-    next_job: AtomicU64,
+    shared: Arc<Shared>,
     /// Guards against a slow load finishing after a newer one on the same deck.
     /// Changed and checked only with the engine locked.
     load_generation: [AtomicU64; 2],
+}
+
+/// What all decks on this server have in common, besides the library and stems.
+struct Shared {
+    jobs: Mutex<Vec<Job>>,
+    next_job: AtomicU64,
     analysis_slots: Arc<Semaphore>,
+    apps: Mutex<Vec<Weak<App>>>,
 }
 
 pub fn now_ms() -> u64 {
@@ -64,9 +70,24 @@ pub fn now_ms() -> u64 {
 
 impl App {
     pub fn new(engine: SharedEngine, library: Arc<Library>, stems: Arc<StemService>) -> Arc<Self> {
-        let (tx, _) = broadcast::channel(256);
         let workers = std::thread::available_parallelism().map(|n| n.get() / 2).unwrap_or(2).clamp(1, 4);
-        Arc::new(Self {
+        let shared = Arc::new(Shared {
+            jobs: Mutex::new(Vec::new()),
+            next_job: AtomicU64::new(1),
+            analysis_slots: Arc::new(Semaphore::new(workers)),
+            apps: Mutex::default(),
+        });
+        Self::with(engine, library, stems, shared)
+    }
+
+    /// Separate decks and AI DJ on the same library.
+    pub fn sibling(&self, engine: SharedEngine) -> Arc<Self> {
+        Self::with(engine, self.library.clone(), self.stems.clone(), self.shared.clone())
+    }
+
+    fn with(engine: SharedEngine, library: Arc<Library>, stems: Arc<StemService>, shared: Arc<Shared>) -> Arc<Self> {
+        let (tx, _) = broadcast::channel(256);
+        let app = Arc::new(Self {
             engine,
             // Retain several seconds for clients recovering from network stalls.
             audio: broadcast::channel(256).0,
@@ -74,11 +95,18 @@ impl App {
             stems,
             agent: Agent::new(tx.clone()),
             tx,
-            jobs: Mutex::new(Vec::new()),
-            next_job: AtomicU64::new(1),
+            shared: shared.clone(),
             load_generation: [AtomicU64::new(0), AtomicU64::new(0)],
-            analysis_slots: Arc::new(Semaphore::new(workers)),
-        })
+        });
+        let mut apps = shared.apps.lock();
+        apps.retain(|a| a.strong_count() > 0);
+        apps.push(Arc::downgrade(&app));
+        app
+    }
+
+    /// Every set of decks on this server, including this one.
+    fn all(&self) -> Vec<Arc<App>> {
+        self.shared.apps.lock().iter().filter_map(Weak::upgrade).collect()
     }
 
     // ------------------------------------------------------------ broadcasting
@@ -102,11 +130,12 @@ impl App {
     }
 
     pub fn push_library(&self) {
-        self.send(&ServerMessage::Library { tracks: self.library.tracks() });
+        let msg = ServerMessage::Library { tracks: self.library.tracks() };
+        self.all().iter().for_each(|a| a.send(&msg));
     }
 
     pub fn jobs(&self) -> Vec<Job> {
-        self.jobs.lock().clone()
+        self.shared.jobs.lock().clone()
     }
 
     /// Stream engine state and handle engine events.
@@ -256,7 +285,7 @@ impl App {
         for id in pending {
             let app = self.clone();
             tokio::spawn(async move {
-                let Ok(_permit) = app.analysis_slots.clone().acquire_owned().await else { return };
+                let Ok(_permit) = app.shared.analysis_slots.clone().acquire_owned().await else { return };
                 let worker = app.clone();
                 let tid = id.clone();
                 let res = tokio::task::spawn_blocking(move || worker.library.analyze_blocking(&tid)).await;
@@ -278,14 +307,15 @@ impl App {
 
     fn update_job(&self, id: u64, f: impl FnOnce(&mut Job)) {
         let jobs = {
-            let mut jobs = self.jobs.lock();
+            let mut jobs = self.shared.jobs.lock();
             if let Some(j) = jobs.iter_mut().find(|j| j.id == id) {
                 f(j);
                 j.updated_at = now_ms();
             }
             jobs.clone()
         };
-        self.send(&ServerMessage::Jobs { jobs });
+        let msg = ServerMessage::Jobs { jobs };
+        self.all().iter().for_each(|a| a.send(&msg));
     }
 
     fn set_stem_status(&self, track_id: &str, status: StemStatus) {
@@ -297,7 +327,7 @@ impl App {
         let track = self.library.get(track_id).context("unknown track")?;
         let input = self.library.path(track_id).context("missing file")?;
         let job = {
-            let mut jobs = self.jobs.lock();
+            let mut jobs = self.shared.jobs.lock();
             let active = |j: &&Job| {
                 j.track_id == track_id && matches!(j.status, JobStatus::Queued | JobStatus::Running)
             };
@@ -306,7 +336,7 @@ impl App {
             }
             let now = now_ms();
             let job = Job {
-                id: self.next_job.fetch_add(1, Ordering::SeqCst),
+                id: self.shared.next_job.fetch_add(1, Ordering::SeqCst),
                 track_id: track_id.to_string(),
                 kind: "stems".into(),
                 status: JobStatus::Queued,
@@ -353,7 +383,9 @@ impl App {
                     });
                     app.set_stem_status(&tid, StemStatus::Ready);
                     app.log(LogLevel::Info, format!("Stems ready for \"{}\"", track.title));
-                    app.attach_stems(tid, paths).await;
+                    for app in app.all() {
+                        app.attach_stems(&tid, &paths).await;
+                    }
                 }
                 Err(e) => {
                     let msg = format!("{e:#}");
@@ -370,15 +402,15 @@ impl App {
     }
 
     /// Hot-swap freshly separated stems into any deck that already has the track loaded.
-    async fn attach_stems(self: &Arc<Self>, track_id: String, paths: StemPaths) {
+    async fn attach_stems(self: &Arc<Self>, track_id: &str, paths: &StemPaths) {
         let loaded: Vec<DeckId> = {
             let e = self.engine.lock();
-            DeckId::ALL.into_iter().filter(|d| e.loaded_track_id(*d) == Some(track_id.as_str())).collect()
+            DeckId::ALL.into_iter().filter(|d| e.loaded_track_id(*d) == Some(track_id)).collect()
         };
         if loaded.is_empty() {
             return;
         }
-        let app = self.clone();
+        let (app, track_id, paths) = (self.clone(), track_id.to_string(), paths.clone());
         let _ = tokio::task::spawn_blocking(move || {
             let sr = app.engine.lock().sample_rate();
             match decode_stems(&paths, sr) {

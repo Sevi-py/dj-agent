@@ -98,7 +98,8 @@ See [docs/STEMS.md](docs/STEMS.md).
 
 | Variable | Default | |
 | --- | --- | --- |
-| `DJ_HOST` / `DJ_PORT` | `127.0.0.1` / `7878` | Address to listen on. There is no login, so don't expose it publicly as is. |
+| `DJ_HOST` / `DJ_PORT` | `127.0.0.1` / `7878` | Address to listen on. Set `DJ_PASSWORD` before exposing it publicly. |
+| `DJ_PASSWORD` | unset | Adds a login. Every signed-in browser then gets its own decks, and sound plays only in the browser |
 | `DJ_LIBRARY_DIR` / `DJ_DATA_DIR` | `library` / `data` | Music folder; cache for analysis and stems |
 | `DJ_ALLOWED_ORIGINS` | | Extra web origins that may control the engine, comma-separated |
 | `OPENROUTER_API_KEY` | unset | Server only. Enables paid chat and continuous DJ requests |
@@ -124,4 +125,4 @@ many milliseconds each section is off the beatgrid.
 
 ## Docs
 
-[API](docs/API.md) · [Auto DJ and agent controls](docs/AGENT.md) · [Stems](docs/STEMS.md)
+[Server deployment](docs/DEPLOY.md) · [API](docs/API.md) · [Auto DJ and agent controls](docs/AGENT.md) · [Stems](docs/STEMS.md)
