@@ -22,6 +22,7 @@ export default defineConfig(({ mode }) => {
     server: {
       port: 5173,
       proxy: {
+        '/radio': { target, changeOrigin: true, ws: true },
         '/api': { target, changeOrigin: true, ws: true },
       },
     },

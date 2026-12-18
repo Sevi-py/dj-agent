@@ -1,0 +1,758 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#263cdb" />
+  <title>Relay Radio — Shape the live mix</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    :root {
+      --ink: #131634;
+      --blue: #263cdb;
+      --sun: #ffed88;
+      --paper: #f8f8ff;
+      --muted: #595e7a;
+    }
+    body {
+      margin: 0;
+      background: var(--paper);
+      color: var(--ink);
+      font:
+        16px/1.45 "Helvetica Neue",
+        Arial,
+        sans-serif;
+    }
+    header,
+    main {
+      width: min(1120px, 92%);
+      margin: auto;
+    }
+    header,
+    nav,
+    .row,
+    .actions,
+    .tools {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+    header,
+    .row,
+    .actions {
+      justify-content: space-between;
+    }
+    header {
+      height: 74px;
+    }
+    b.brand {
+      font-size: 23px;
+      letter-spacing: -1.3px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .brand:before {
+      content: "";
+      width: 30px;
+      height: 26px;
+      transform: skew(-19deg);
+      background: repeating-linear-gradient(
+        90deg,
+        var(--blue) 0 6px,
+        transparent 6px 10px
+      );
+    }
+    a {
+      color: inherit;
+      text-decoration: none;
+      font-weight: 600;
+      font-size: 14px;
+    }
+    a:hover {
+      text-decoration: underline;
+    }
+    section {
+      position: relative;
+      background: var(--blue);
+      color: white;
+      overflow: hidden;
+      padding: clamp(24px, 4vw, 56px);
+      border-radius: 26px;
+      isolation: isolate;
+    }
+    h1,
+    h2,
+    p {
+      margin: 0;
+    }
+    h1 {
+      font-size: clamp(56px, 8vw, 108px);
+      line-height: 0.89;
+      letter-spacing: -0.08em;
+      margin: 0 0 24px;
+      max-width: 65%;
+    }
+    section p {
+      font-size: clamp(17px, 2vw, 21px);
+      max-width: min(460px, 58%);
+      line-height: 1.32;
+    }
+    .disc {
+      position: absolute;
+      width: 55%;
+      aspect-ratio: 1;
+      right: -8%;
+      top: 50%;
+      translate: 0 -50%;
+      border: 5px solid #131430;
+      border-radius: 50%;
+      z-index: -1;
+      background:
+        repeating-radial-gradient(circle, #ffffff14 0 1px, transparent 1px 5px),
+        conic-gradient(
+          #101025,
+          #383967 12%,
+          #101025 24% 46%,
+          #424674 61%,
+          #101025 75%
+        );
+      box-shadow: 0 12px 32px #07186070;
+    }
+    .disc:before,
+    .disc:after {
+      content: "";
+      position: absolute;
+      inset: 30%;
+      border-radius: 50%;
+      background: repeating-conic-gradient(
+        var(--sun) 0 9deg,
+        #ff795f 9deg 18deg
+      );
+    }
+    .disc:after {
+      inset: 40%;
+      background: radial-gradient(var(--blue) 0 11%, var(--sun) 12%);
+    }
+    .on .disc {
+      animation: spin 12s linear infinite;
+    }
+    @keyframes spin {
+      to {
+        transform: rotate(360deg);
+      }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .on .disc {
+        animation: none;
+      }
+    }
+    button,
+    input,
+    textarea {
+      font: inherit;
+      color: inherit;
+    }
+    button {
+      border: none;
+      background: var(--blue);
+      color: white;
+      border-radius: 40px;
+      padding: 12px 21px;
+      font-weight: 650;
+      cursor: pointer;
+    }
+    button:hover {
+      filter: brightness(0.93);
+    }
+    button:disabled {
+      opacity: 0.6;
+      cursor: wait;
+    }
+    :focus-visible {
+      outline: 3px solid #ff795f;
+      outline-offset: 3px;
+    }
+    #play {
+      background: var(--sun);
+      color: var(--ink);
+      min-width: 135px;
+    }
+    .tools {
+      margin-top: 32px;
+      max-width: 60%;
+    }
+    #now {
+      font-size: 14px;
+      overflow-wrap: anywhere;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: 1.08fr 1fr;
+      gap: 6%;
+      margin: 40px 1.5%;
+    }
+    h2 {
+      font-size: 30px;
+      letter-spacing: -1.3px;
+      line-height: 1.2;
+    }
+    small,
+    .hint {
+      color: var(--muted);
+      font-size: 14px;
+      display: block;
+      margin-top: 6px;
+    }
+    form {
+      margin-top: 18px;
+      border: 1px solid #b9bfdf;
+      background: white;
+      padding: 14px;
+      border-radius: 18px;
+    }
+    textarea {
+      width: 100%;
+      border: 0;
+      resize: vertical;
+      min-height: 74px;
+      padding: 3px;
+      background: transparent;
+    }
+    .actions button,
+    .ideas button,
+    .row button {
+      font-size: 14px;
+    }
+    .secondary,
+    .ideas button,
+    .row button {
+      background: #e8eaff;
+      color: #2236bb;
+    }
+    .ideas {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 14px;
+    }
+    .ideas button {
+      padding: 9px 13px;
+    }
+    #notice {
+      color: #2435af;
+      font-weight: 600;
+      min-height: 20px;
+    }
+    .row {
+      border-bottom: 1px solid #dcdff0;
+      padding: 16px 0;
+      overflow-wrap: anywhere;
+    }
+    .row span:first-child {
+      flex: 1;
+    }
+    .row strong {
+      font-size: 17px;
+    }
+    .row small {
+      margin: 2px 0;
+    }
+    .row em {
+      color: var(--blue);
+      font-style: normal;
+      font-size: 14px;
+      font-weight: 600;
+      flex-shrink: 0;
+    }
+    #board {
+      max-height: 380px;
+      overflow: auto;
+    }
+    .empty {
+      margin: 24px 0;
+      padding: 22px;
+      background: #eceeff;
+      border-radius: 16px;
+    }
+    #library {
+      margin: 0 1.5% 60px;
+    }
+    input {
+      width: min(48%, 320px);
+      background: white;
+      border: 1px solid #b9bfdf;
+      padding: 11px 16px;
+      border-radius: 30px;
+    }
+    #songs .row:before {
+      content: "";
+      width: 38px;
+      height: 38px;
+      border-radius: 50%;
+      background: radial-gradient(
+        var(--paper) 0 7%,
+        var(--label, var(--sun)) 8% 34%,
+        var(--ink) 35% 51%,
+        #343552 52% 56%,
+        var(--ink) 57%
+      );
+    }
+    #songs .row:nth-child(3n) {
+      --label: #ff795f;
+    }
+    #songs .row:nth-child(3n + 1) {
+      --label: #93bcff;
+    }
+    @media (max-width: 720px) {
+      header {
+        height: 62px;
+      }
+      nav {
+        gap: 10px;
+      }
+      nav a {
+        font-size: 13px;
+      }
+      .brand:before {
+        width: 20px;
+        height: 20px;
+      }
+      b.brand {
+        font-size: 19px;
+      }
+      .grid {
+        display: block;
+        margin: 26px 1%;
+      }
+      aside {
+        margin-top: 22px;
+      }
+      h1 {
+        font-size: clamp(44px, 11vw, 70px);
+      }
+      h2 {
+        font-size: 25px;
+      }
+      .disc {
+        width: 62%;
+        top: 18%;
+        right: -25%;
+      }
+      section p,
+      .tools {
+        max-width: 100%;
+      }
+      section p {
+        font-size: 16px;
+        max-width: 84%;
+      }
+      .tools {
+        margin-top: 20px;
+      }
+      #play {
+        min-width: 114px;
+        padding: 12px;
+      }
+      .actions {
+        gap: 6px;
+      }
+      .actions button {
+        padding: 12px;
+      }
+      .row {
+        gap: 9px;
+      }
+      .row button {
+        padding: 10px 12px;
+      }
+      .row strong {
+        font-size: 15px;
+      }
+      #library > .row {
+        align-items: flex-start;
+        flex-direction: column;
+      }
+      input {
+        width: 100%;
+      }
+    }
+  </style>
+  <header>
+    <b class="brand">Relay Radio</b>
+    <nav>
+      <a href="#requests">Requests</a><a href="#library">Songs</a><!--phone-->
+    </nav>
+  </header>
+  <main>
+    <section>
+      <div class="disc" aria-hidden="true"></div>
+      <h1>Take over<br />the mix.</h1>
+      <p>
+        Pick a track, pair two songs for a mashup, or tell the DJ how to drop
+        the next beat.
+      </p>
+      <div class="tools">
+        <button id="play">▶ Tune in</button>
+        <div id="now">One live set for everyone</div>
+      </div>
+    </section>
+    <div class="grid" id="requests">
+      <article>
+        <h2>What should we play?</h2>
+        <p class="hint">
+          Type or speak your idea. The mix is live and requests are public.
+        </p>
+        <form>
+          <textarea
+            id="wish"
+            aria-label="Your request"
+            maxlength="240"
+            required
+            placeholder="Blend the next vocal over a house beat…"
+          ></textarea>
+          <div class="actions">
+            <button type="button" class="secondary" id="mic">Use voice</button
+            ><button id="send">Send request</button>
+          </div>
+        </form>
+        <div class="ideas">
+          <button>Vocal mashup</button><button>Long blend</button
+          ><button>Bass swap</button><button>Double time</button>
+        </div>
+        <small role="status" id="notice"></small>
+      </article>
+      <aside>
+        <h2>Request board</h2>
+        <p class="hint">
+          Matching requests join forces. Timing shifts with the mix.
+        </p>
+        <div id="board"></div>
+        <small id="recent"></small>
+      </aside>
+    </div>
+    <div id="library">
+      <div class="row">
+        <h2>Song library <span id="count"></span></h2>
+        <input
+          id="search"
+          type="search"
+          placeholder="Find a song, artist or BPM"
+          aria-label="Search songs"
+        />
+      </div>
+      <div id="songs">Loading songs…</div>
+    </div>
+    <footer style="margin: 32px 0"><a href="/login">DJ sign in</a></footer>
+  </main>
+  <script>
+    const $ = (id) => document.getElementById(id);
+    let tracks = [],
+      selected = null,
+      mine = [],
+      live = [],
+      ctx,
+      socket,
+      reconnectTimer,
+      watchdog,
+      retryDelay = 500,
+      next = 0;
+    try {
+      mine = JSON.parse(localStorage.relayWishes || "[]");
+    } catch {}
+    function el(tag, text) {
+      const n = document.createElement(tag);
+      n.textContent = text;
+      return n;
+    }
+    function row(title, sub, label) {
+      const r = el("div", "");
+      r.className = "row";
+      const info = el("span", "");
+      info.append(el("strong", title), el("small", sub));
+      r.append(info, el("em", label));
+      return r;
+    }
+    function compose(text, track = null) {
+      selected = track;
+      $("wish").value = text;
+      $("wish").focus();
+      $("wish").scrollIntoView({ block: "center" });
+    }
+    $("wish").oninput = () => {
+      if (selected && !$("wish").value.includes(selected.title))
+        selected = null;
+    };
+    document.querySelectorAll(".ideas button").forEach(
+      (b, i) =>
+        (b.onclick = () => {
+          const [a, c] = tracks.filter(
+            (t) => !live.some((d) => d.track === t.track_id),
+          );
+          compose(
+            [
+              a && c
+                ? "Layer the vocals from " +
+                  a.title +
+                  " over the beat of " +
+                  c.title +
+                  "."
+                : "Mash up two tracks with contrasting vocals and drums.",
+              "Give us a long, smooth transition over 32 bars.",
+              "Swap the basslines right on the next drop.",
+              "Take us into double time on the next chorus.",
+            ][i],
+          );
+        }),
+    );
+    function library() {
+      const q = $("search").value.toLowerCase().trim();
+      const list = tracks.filter((t) =>
+        [t.title, t.artist, Math.round(t.bpm)]
+          .join(" ")
+          .toLowerCase()
+          .includes(q),
+      );
+      $("count").textContent = "(" + tracks.length + ")";
+      $("songs").replaceChildren(
+        ...list.map((t) => {
+          const r = row(t.title, t.artist || "", Math.round(t.bpm) + " BPM");
+          const b = el("button", "Request");
+          b.onclick = () =>
+            compose(
+              "Play " + t.title + (t.artist ? " by " + t.artist : "") + ". ",
+              t,
+            );
+          r.append(b);
+          return r;
+        }),
+      );
+      if (!list.length)
+        $("songs").textContent = tracks.length
+          ? "Try a different title, artist or tempo."
+          : "The library is warming up.";
+    }
+    $("search").oninput = library;
+    function mineIn(ids) {
+      return ids.some((id) => mine.includes(id));
+    }
+    async function refresh() {
+      try {
+        const res = await fetch("/radio/state", { cache: "no-store" });
+        if (!res.ok) throw Error();
+        const data = await res.json();
+        if (
+          JSON.stringify(data.tracks) !== JSON.stringify(tracks) ||
+          !tracks.length
+        ) {
+          tracks = data.tracks;
+          library();
+        }
+        live = data.live;
+        $("now").textContent =
+          retryDelay !== 500
+            ? "Reconnecting to the live mix…"
+            : live
+                .map((t) =>
+                  [t.title, t.artist, Math.round(t.bpm) + " BPM"]
+                    .filter(Boolean)
+                    .join(" · "),
+                )
+                .join(" + ") ||
+              (ctx ? "Getting the set ready…" : "One live set for everyone");
+        $("board").replaceChildren(
+          ...data.board.map((g) => {
+            const t = tracks.find((t) => t.track_id === g.track);
+            const when =
+              g.seconds != null
+                ? g.seconds < 2
+                  ? "Mixing now"
+                  : "In " +
+                    Math.floor(g.seconds / 60) +
+                    ":" +
+                    String(g.seconds % 60).padStart(2, "0")
+                : g.slot
+                  ? (g.planned ? "Planned " : "Est. ") +
+                    (g.slot === 1 ? "next" : "+" + g.slot + " songs")
+                  : "Received";
+            return row(
+              (mineIn(g.ids) ? "★ Yours · " : "") +
+                (t?.title || "Mix idea") +
+                (g.ids.length > 1 ? " ×" + g.ids.length : ""),
+              g.idea,
+              when,
+            );
+          }),
+        );
+        if (!data.board.length) {
+          const empty = el(
+            "p",
+            "The first pick is yours. Choose a song below or send a mix idea.",
+          );
+          empty.className = "empty";
+          $("board").append(empty);
+        }
+        $("recent").textContent = data.recent
+          .filter(([ids]) => mineIn(ids))
+          .slice(0, 3)
+          .map(
+            ([ids, status]) =>
+              "Your request #" +
+              ids.find((id) => mine.includes(id)) +
+              " · " +
+              status,
+          )
+          .join(" / ");
+      } catch {
+        $("now").textContent = "Reconnecting to the station…";
+      }
+    }
+    refresh();
+    setInterval(refresh, 4000);
+    document.querySelector("form").onsubmit = async (e) => {
+      e.preventDefault();
+      const text = $("wish").value.trim();
+      if (!text) return;
+      $("send").disabled = true;
+      try {
+        const res = await fetch("/radio/request", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text, track: selected?.track_id }),
+        });
+        if (!res.ok) {
+          $("notice").textContent =
+            res.status === 409
+              ? "That song is already playing."
+              : res.status === 429
+                ? "The board is full. Try again in a minute."
+                : "Couldn’t send that yet. Try again shortly.";
+          return;
+        }
+        const { id } = await res.json();
+        mine = [id, ...mine.slice(0, 49)];
+        try {
+          localStorage.relayWishes = JSON.stringify(mine);
+        } catch {}
+        $("wish").value = "";
+        selected = null;
+        $("notice").textContent =
+          "Request #" + id + " received. Look for ★ on the board.";
+        refresh();
+      } catch {
+        $("notice").textContent = "Check your connection and try again.";
+      } finally {
+        $("send").disabled = false;
+      }
+    };
+    const Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!Speech)
+      $("mic").onclick = () => {
+        $("wish").focus();
+        $("notice").textContent =
+          "Use the microphone on your keyboard to dictate a request.";
+      };
+    else
+      $("mic").onclick = () => {
+        const speech = new Speech();
+        speech.lang = navigator.language;
+        speech.onresult = (e) => compose(e.results[0][0].transcript);
+        speech.onerror = () =>
+          ($("notice").textContent =
+            "Couldn’t hear you. Check microphone access or type your idea.");
+        speech.onend = () => {
+          $("mic").disabled = false;
+          $("mic").textContent = "Use voice";
+          if (ctx) ctx.resume();
+        };
+        speech.start();
+        ctx?.suspend();
+        $("mic").disabled = true;
+        $("mic").textContent = "Listening…";
+      };
+    function stop() {
+      clearTimeout(reconnectTimer);
+      clearInterval(watchdog);
+      retryDelay = 500;
+      const old = socket;
+      socket = null;
+      old?.close();
+      ctx?.close();
+      ctx = null;
+      next = 0;
+      document.body.classList.remove("on");
+      $("play").textContent = "▶ Tune in";
+    }
+    function connect() {
+      if (!ctx) return;
+      const ws = (socket = new WebSocket(
+        (location.protocol === "https:" ? "wss://" : "ws://") +
+          location.host +
+          "/radio/audio",
+      ));
+      ws.binaryType = "arraybuffer";
+      let lastPacket = performance.now();
+      function reconnect() {
+        if (socket !== ws) return;
+        socket = null;
+        clearInterval(watchdog);
+        ws.close();
+        $("play").textContent = "■ Stop";
+        $("now").textContent = "Reconnecting to the live mix…";
+        reconnectTimer = setTimeout(connect, retryDelay);
+        retryDelay = Math.min(8000, retryDelay * 2);
+      }
+      // Mobile network changes can leave a socket open without delivering audio.
+      watchdog = setInterval(() => {
+        if (performance.now() - lastPacket > 6000) reconnect();
+      }, 2000);
+      ws.onclose = reconnect;
+      ws.onerror = reconnect;
+      ws.onmessage = ({ data }) => {
+        if (ws !== socket) return;
+        lastPacket = performance.now();
+        if (retryDelay !== 500) {
+          retryDelay = 500;
+          $("play").textContent = "Ⅱ Pause";
+          refresh();
+        }
+        if (ctx.state !== "running" || next > ctx.currentTime + 1) return;
+        const pcm = new Int16Array(data, 4),
+          buf = ctx.createBuffer(
+            2,
+            pcm.length / 2,
+            new DataView(data).getUint32(0, true),
+          );
+        for (let i = 0; i < 2; i++) {
+          const ch = buf.getChannelData(i);
+          for (let n = 0; n < ch.length; n++) ch[n] = pcm[2 * n + i] / 32768;
+        }
+        const src = ctx.createBufferSource();
+        src.buffer = buf;
+        src.connect(ctx.destination);
+        if (next < ctx.currentTime + 0.01) next = ctx.currentTime + 0.22;
+        src.start(next);
+        next += buf.duration;
+      };
+    }
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden && ctx && !$("mic").disabled) ctx.resume();
+    });
+    $("play").onclick = async () => {
+      if (ctx) return stop();
+      try {
+        const session = (ctx = new AudioContext());
+        await session.resume();
+        if (ctx !== session) return;
+        $("play").textContent = "Ⅱ Pause";
+        document.body.classList.add("on");
+        connect();
+        refresh();
+      } catch {
+        stop();
+        $("notice").textContent = "Audio is unavailable. Try tuning in again.";
+      }
+    };
+  </script>
+</html>

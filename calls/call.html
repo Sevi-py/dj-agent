@@ -48,15 +48,15 @@
 </style>
 </head>
 <body>
-  <header>
+  <header><a style="color:inherit" href="/radio">← Back to radio</a>
     <h1>Call the DJ</h1>
-    <p id="status" role="status">Ask for a song. Out loud, in English.</p>
+    <p id="status" role="status">Ask for a song, transition or mashup in English.</p>
   </header>
   <div class="record" aria-hidden="true"></div>
   <p id="captions" aria-live="polite"></p>
   <div style="width:100%">
     <button id="call">Call now</button>
-    <small>You’ll be talking to an AI. Your voice is sent to LiveKit and Mazed to run the call.</small>
+    <small>You’ll be talking to an AI. Your voice is processed to answer your call.</small>
   </div>
 <script>
 const $ = (id) => document.getElementById(id)
@@ -156,7 +156,7 @@ async function call() {
     room = null
     await r.disconnect()
     const denied = e.name === 'NotAllowedError' || e.name === 'NotFoundError' || !navigator.mediaDevices
-    return ended(denied ? 'Allow the microphone for this page, then call again.' : e.message || 'The call didn’t go through.', true)
+    return ended(denied ? 'Allow the microphone for this page, then call again.' : 'The call didn’t go through. Try again.', true)
   }
   document.body.classList.add('live')
   button.disabled = false

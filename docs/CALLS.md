@@ -1,9 +1,22 @@
-# Call the DJ
+# Relay Radio
 
-Guests scan a QR code, tap once and talk to the DJ in their phone's browser. The DJ finds the
-song in the library and puts it on the request list. The AI DJ then mixes it in when it fits.
+Open `/radio` on the engine. With a password, guests arriving at `/` land here too.
+The private mixer stays at `/login` and signed-in sessions never broadcast to the station.
+Hosted radio has its own decks and starts with its first listener. Without a password it
+shares the local DJ decks. Start that set at the mixer.
 
-## Run
+Public routes serve the station, playable catalog and moderated board (`GET /radio/state`),
+request intake (`POST /radio/request` with `text` and optional `track` ID) and listen-only
+stereo audio (`/radio/audio` WebSocket). Dictation uses browser speech recognition where
+available. No call credentials are needed for the hosted station.
+
+Set `OPENROUTER_API_KEY` for moderation and mixing. DeepSeek Flash uses throughput routing
+and accepts FP16, BF16, FP32 or unknown precision. It groups votes and suggests musical
+order and bridges. The mixer supplies actual cue times. Requests and history live in
+memory and reset on deployment. Intake is capped at 30 requests per minute and 48 open
+votes per station. The moderator shares the DJ's hourly model budget.
+
+## Optional two-way voice calls for local sets
 
 Needs [uv](https://docs.astral.sh/uv/), `cloudflared` or `ngrok`, a [Percept-1](https://percept.mazed.ai) key and a
 [LiveKit Cloud](https://cloud.livekit.io) project. Put the keys in `.env` in the repository root (git-ignored):
@@ -43,11 +56,9 @@ seconds it falls back to ngrok. ngrok's free plan shows each guest a "Visit Site
 address of your own with `DJ_CALL_URL`. That also keeps the QR code valid when the line restarts, for example with
 `ngrok http 7879` in its own terminal and its address in `DJ_CALL_URL`.
 
-Each call gets its own room and a token for that room only. The agent has four tools: search the library, request a
-song, say what's playing and hang up. It can't control the decks.
-
-The AI DJ sees open requests in its booth update. They never interrupt it, start music on idle decks or count as a
-message from the person at the mixer. If there is enough time left, a request replaces a next song the DJ picked itself. Without `OPENROUTER_API_KEY` the list still works as a guide for manual mixing.
+Each call gets a separate room and temporary token. The voice host searches the library
+and submits songs and creative ideas through the same station moderator as typed requests.
+It has no deck controls. The QR page also offers the shared stream and text requests.
 
 ## Settings
 

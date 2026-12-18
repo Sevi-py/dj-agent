@@ -173,10 +173,26 @@ async fn complete_with(
     tools: &[Value],
     on_delta: impl FnMut(&str) + Send,
 ) -> Result<Value> {
+    send(config, limiter, request_body(config.max_tokens, messages, tools), on_delta).await
+}
+
+pub async fn moderate(messages: Vec<Value>) -> Result<Value> {
+    let config = Config::from_lookup(env)?;
+    let body = json!({
+        "model":"deepseek/deepseek-v4.1-flash-1214",
+        "provider":{"sort":"throughput","quantizations":["fp16","bf16","fp32","unknown"]},
+        "messages":messages, "stream":true, "max_tokens":config.max_tokens.min(8192),
+        "response_format":{"type":"json_object"}, "reasoning":{"enabled":false}
+    });
+    let reply = send(&config, &LIMITER, body, |_| {}).await?;
+    Ok(serde_json::from_str(reply["content"].as_str().context("missing radio plan")?)?)
+}
+
+async fn send(config: &Config, limiter: &Limiter, body: Value, on_delta: impl FnMut(&str) + Send) -> Result<Value> {
     let mut auth = HeaderValue::from_str(&format!("Bearer {}", config.key))
         .map_err(|_| anyhow!("{KEY_VAR} contains invalid characters"))?;
     auth.set_sensitive(true);
-    let body = serde_json::to_vec(&request_body(config.max_tokens, messages, tools))?;
+    let body = serde_json::to_vec(&body)?;
 
     // Redirects are refused so that the key and the audio only go to the configured host.
     let mut client = Client::builder().connect_timeout(CONNECT_TIMEOUT).redirect(redirect::Policy::none());

@@ -18,6 +18,7 @@ use tower_http::compression::CompressionLayer;
 use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 use tower_http::services::{ServeDir, ServeFile};
 
+use crate::agent::radio;
 use crate::agent::{AgentState, NewRequest, SongRequest};
 use crate::app::App;
 use crate::sessions::Sessions;
@@ -79,8 +80,16 @@ pub fn router(sessions: Arc<Sessions>, web_dist: Option<PathBuf>) -> Router {
         let index = ServeFile::new(dist.join("index.html"));
         router = router.fallback_service(ServeDir::new(dist).fallback(index));
     }
+    let public = Router::new()
+        .route("/radio", get(|| async { Html(include_str!("radio.html")) }))
+        .route("/radio/state", get(radio::state))
+        .route("/radio/request", post(radio::submit).layer(DefaultBodyLimit::max(2048)))
+        .route("/radio/audio", get(audio))
+        .layer(Extension(sessions.root.clone()))
+        .layer(middleware::from_fn(guard_origin));
     router
         .layer(middleware::from_fn_with_state(sessions.clone(), require_login))
+        .merge(public)
         .route("/api/health", get(|| async { Json(serde_json::json!({ "ok": true })) }))
         .route("/login", get(|| async { Html(LOGIN) }).post(login))
         .with_state(sessions)
@@ -110,6 +119,8 @@ async fn login(State(sessions): State<Arc<Sessions>>, headers: HeaderMap, Form(f
 async fn require_login(State(sessions): State<Arc<Sessions>>, req: Request, next: Next) -> Response {
     if sessions.signed_in(req.headers()) {
         next.run(req).await
+    } else if req.uri().path() == "/" {
+        Redirect::to("/radio").into_response()
     } else if req.uri().path().starts_with("/api/") {
         ApiError(StatusCode::UNAUTHORIZED, "sign in first".into()).into_response()
     } else {

@@ -11,6 +11,8 @@ use serde_json::{json, Value};
 use super::{clip, songs, Agent, AgentState, Inner};
 use crate::app::App;
 
+pub mod radio;
+
 const MAX_WAITING: usize = 20;
 /// How many the model gets to see at once, oldest first.
 const MAX_SHOWN: usize = 8;
@@ -46,6 +48,7 @@ pub struct NewRequest {
 #[derive(Default)]
 pub struct Requests {
     waiting: Vec<SongRequest>,
+    station: radio::Board,
     last_id: u64,
     /// Newest request in the running turn's booth update, and in that of the last finished one.
     shown: u64,
@@ -66,6 +69,7 @@ impl Requests {
     /// The song is on: whoever asked for it got it.
     pub fn fulfil(&mut self, track_id: &str) -> bool {
         let before = self.waiting.len();
+        self.station.remove(track_id, "Played");
         self.waiting.retain(|r| r.track_id != track_id);
         self.waiting.len() != before
     }
@@ -96,7 +100,7 @@ impl Inner {
     pub(super) fn show_requests(&mut self, app: &App) -> Value {
         let mut open = self.requests_view();
         // Planned ones are in the transitions already and mustn't crowd out the rest.
-        open.sort_by_key(|r| r.planned);
+        if self.requests.station.groups.is_empty() { open.sort_by_key(|r| r.planned); }
         open.truncate(MAX_SHOWN);
         self.requests.shown = self.requests.last_id;
         open.iter()
@@ -151,6 +155,9 @@ impl Agent {
 
     pub fn dismiss_request(&self, id: u64) -> AgentState {
         let mut i = self.inner.lock();
+        if let Some(track) = i.requests.waiting.iter().find(|r| r.id == id).map(|r| r.track_id.clone()) {
+            i.requests.station.remove(&track, "Passed over");
+        }
         i.requests.waiting.retain(|r| r.id != id);
         self.publish(&mut i);
         self.view(&i)

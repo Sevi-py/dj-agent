@@ -9,6 +9,7 @@ mod booth;
 #[cfg_attr(test, allow(dead_code, unused_imports))]
 pub mod provider;
 mod requests;
+pub use requests::radio;
 mod songs;
 #[cfg(test)]
 mod tests;

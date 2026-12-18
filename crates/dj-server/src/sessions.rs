@@ -28,7 +28,7 @@ struct Session {
 }
 
 pub struct Sessions {
-    root: Arc<App>,
+    pub(crate) root: Arc<App>,
     password: Option<String>,
     open: Mutex<HashMap<String, Session>>,
 }
@@ -56,7 +56,7 @@ impl Sessions {
         Arc::new(Self { root: app, password: None, open: Mutex::default() })
     }
 
-    /// `root` only holds the library. Sessions are created from it on demand.
+    /// The public station runs on root, signed-in mixers get separate decks.
     pub fn private(root: Arc<App>, password: String) -> Arc<Self> {
         Arc::new(Self { root, password: Some(password), open: Mutex::default() })
     }
@@ -124,8 +124,11 @@ impl Sessions {
     }
 
     pub async fn run(self: Arc<Self>) {
-        if self.password.is_none() {
-            let [ticker, dj] = run(&self.root);
+        let hosted = self.password.is_some();
+        if hosted { output::start_silent(&self.root.engine); }
+        let [ticker, dj] = run(&self.root);
+        tokio::spawn(agent::radio::run(self.root.clone(), hosted));
+        if !hosted {
             let _ = tokio::join!(ticker, dj);
             return;
         }

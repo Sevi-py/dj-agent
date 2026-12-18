@@ -62,7 +62,7 @@ AGENT_NAME = "dj-line"
 ROOM_PREFIX = "dj-call-"
 REPORT_SECONDS = 5
 
-INSTRUCTIONS = """You are the DJ at a live party, picking up calls from guests who want to hear a song. \
+INSTRUCTIONS = """You are the request host at a live party, picking up calls from guests who want to hear a song. \
 You are warm, quick and a little cheeky. The music is loud, so keep every reply to one or two short sentences.
 
 How a call goes:
@@ -80,7 +80,7 @@ on, so never suggest, offer or ask for them. "This", "that", "play" and "show" a
 If a guest asks whether you can see something, your whole answer is: "Nope, I can only hear you. What do you want to hear?"
 Speak in plain words. No humming, moaning, sighing, "mmm", "ooh" or "aah".
 
-You can only look up and request songs. You can't skip, stop or change the volume. Say so if they ask.
+For a transition, effect, mashup, vibe or creative idea call request_mix with the complete musical idea instead of request_song. You can look up songs and request music. You can't skip, stop or change the volume. Say so if they ask.
 Song titles may be in German or other languages. Say them as well as you can."""
 
 
@@ -90,10 +90,9 @@ Song titles may be in German or other languages. Say them as well as you can."""
 async def engine(method: str, path: str, body: dict | None = None):
     timeout = aiohttp.ClientTimeout(total=8)
     async with aiohttp.ClientSession(timeout=timeout) as http, http.request(method, ENGINE + path, json=body) as r:
-        data = await r.json(content_type=None) if r.status != 204 else None
         if r.status >= 400:
-            raise ToolError((data or {}).get("error", "The booth didn't answer."))
-        return data
+            raise ToolError("The booth couldn’t take that request right now.")
+        return await r.json(content_type=None) if r.status != 204 else None
 
 
 def words(text: str) -> list[str]:
@@ -187,13 +186,20 @@ class Booth(Agent):
             if found:
                 return {"requested": False, "ask_which_one": [brief(t) for _, t in found[:4]]}
             return {"requested": False, "not_in_library": True, "suggestions": [brief(t) for t in self.suggest(tracks)]}
-        if any(r["track_id"] == track["id"] for r in (await engine("GET", "/api/agent"))["requests"]):
-            return {"requested": True, "note": "Another guest asked for it too. It's already on the list.", **brief(track)}
         if self.requested >= REQUESTS_PER_CALL:
             raise ToolError(f"This guest already has {REQUESTS_PER_CALL} songs on the list. That's the limit per call.")
-        await engine("POST", "/api/requests", {"track_id": track["id"], "from": name, "note": dedication})
+        await engine("POST", "/radio/request", {"track": track["id"], "text": f"{song} {dedication}"})
         self.requested += 1
         return {"requested": True, **brief(track)}
+
+    @function_tool
+    async def request_mix(self, idea: str) -> dict:
+        """Submit a musical idea including any songs, transitions or mashup roles."""
+        if self.requested >= REQUESTS_PER_CALL:
+            raise ToolError("That's the limit for this call.")
+        await engine("POST", "/radio/request", {"text": idea[:240]})
+        self.requested += 1
+        return {"received": True}
 
     @function_tool
     async def whats_playing(self) -> dict:
@@ -285,6 +291,23 @@ class Line:
         self.lk = lk
         self.started: deque[float] = deque()
         self.lock = asyncio.Lock()
+
+    async def radio(self, req: web.Request) -> web.StreamResponse:
+        if req.path in ("/", "/radio"):
+            page = (ROOT / "crates/dj-server/src/radio.html").read_text()
+            return web.Response(text=page.replace("<!--phone-->", '<a href="/phone">Call</a>'), content_type="text/html")
+        async with aiohttp.ClientSession() as http:
+            if req.path == "/radio/audio":
+                ws = web.WebSocketResponse()
+                await ws.prepare(req)
+                async with http.ws_connect(ENGINE + "/radio/audio") as source:
+                    async for msg in source:
+                        if msg.type == aiohttp.WSMsgType.BINARY:
+                            await ws.send_bytes(msg.data)
+                return ws
+            async with http.request(req.method, ENGINE + req.path, data=await req.read(),
+                                    headers={"Content-Type": "application/json"}, allow_redirects=False) as response:
+                return web.Response(body=await response.read(), content_type="application/json", status=response.status)
 
     async def page(self, _req: web.Request) -> web.StreamResponse:
         return web.FileResponse(Path(__file__).with_name("call.html"), headers={"Cache-Control": "no-cache"})
@@ -416,7 +439,10 @@ async def main() -> None:
     async with api.LiveKitAPI() as lk:
         line = Line(lk)
         app = web.Application(client_max_size=1024)
-        app.add_routes([web.get("/", line.page), web.post("/call", line.call)])
+        app.add_routes([web.get("/", line.radio), web.get("/radio", line.radio),
+                        web.get("/radio/audio", line.radio), web.get("/radio/state", line.radio),
+                        web.post("/radio/request", line.radio), web.get("/phone", line.page),
+                        web.post("/call", line.call)])
         runner = web.AppRunner(app, access_log=None)
         await runner.setup()
         await web.TCPSite(runner, "127.0.0.1", PORT).start()

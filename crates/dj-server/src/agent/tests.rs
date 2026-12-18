@@ -1340,3 +1340,25 @@ async fn the_line_is_only_advertised_while_it_reports_in() {
     assert_eq!(b.state().call_url.as_deref(), Some("https://call.example"));
     b.until("the line is gone", |b| b.state().call_url.is_none()).await;
 }
+
+#[tokio::test]
+async fn hosted_radio_recovers_when_planner_hangs_and_track_runs_out() {
+    let b = Booth::new();
+    b.script(|_, _| pending().boxed());
+    let _listener = b.app.audio.subscribe();
+    b.start();
+    tokio::spawn(radio::run(b.app.clone(), true));
+    b.until("first song and planning", |b| !b.requests.lock().is_empty()).await;
+    let playing = || {
+        let engine = b.app.engine.lock();
+        DeckId::ALL.into_iter().find(|d| engine.deck(*d).playing)
+            .map(|d| engine.loaded_track_id(d).unwrap().to_string())
+    };
+    let first = playing().unwrap();
+    b.render(121.);
+    assert!(playing().is_none());
+    b.until("music resumed", |_| playing().is_some()).await;
+    assert_ne!(playing().unwrap(), first);
+    b.until("conductor resumed", |b| b.requests.lock().len() >= 2).await;
+    assert!(b.state().enabled);
+}
