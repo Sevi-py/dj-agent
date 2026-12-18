@@ -128,6 +128,19 @@ def brief(track: dict) -> dict:
     return {"title": track["title"], "artist": track.get("artist")}
 
 
+def keyterms(tracks: list[dict]) -> list[str]:
+    """Names to listen for. Percept-1 goes deaf without an error if it gets too many (80 work, 198 don't)."""
+    artists = [re.split(r"[,;&]", t.get("artist") or "")[0].strip() for t in tracks]
+    titles = [re.sub(r"\s*[(\[].*", "", t["title"]).strip() for t in tracks]
+    terms, size = [], 0
+    for term in dict.fromkeys(v for v in artists + titles if 2 < len(v) <= 40):
+        size += len(term)
+        if len(terms) == 80 or size > 1200:
+            break
+        terms.append(term)
+    return terms
+
+
 def ranked(tracks: list[dict], query: str) -> list[tuple[float, dict]]:
     """Songs that could be meant, best first."""
     heard = words(query)
@@ -232,8 +245,7 @@ async def answer(ctx: JobContext) -> None:
         return  # gave up before the call connected
     terms: list[str] = []
     with contextlib.suppress(Exception):
-        tracks = await catalog()
-        terms = list(dict.fromkeys(v for t in tracks for v in (t.get("artist"), t["title"]) if v))[:200]
+        terms = keyterms(await catalog())
     session = AgentSession(
         llm=mazed.realtime.RealtimeModel(voice=VOICE, keyterms=terms, participant_identity=caller.identity)
     )
