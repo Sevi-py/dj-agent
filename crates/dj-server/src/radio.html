@@ -171,8 +171,11 @@
       cursor: wait;
     }
     :focus-visible {
-      outline: 3px solid #ff795f;
+      outline: 2px solid var(--blue);
       outline-offset: 3px;
+    }
+    #play:focus-visible {
+      outline-color: white;
     }
     #play {
       background: var(--sun);
@@ -189,7 +192,7 @@
     }
     .grid {
       display: grid;
-      grid-template-columns: 1.08fr 1fr;
+      grid-template-columns: minmax(0, 1.08fr) minmax(0, 1fr);
       gap: 6%;
       margin: 40px 1.5%;
     }
@@ -212,10 +215,29 @@
       padding: 14px;
       border-radius: 18px;
     }
+    form:focus-within,
+    input:focus {
+      border-color: var(--blue);
+      box-shadow: 0 0 0 3px #263cdb1a;
+    }
+    textarea:focus,
+    input:focus {
+      outline: none;
+    }
+    @media (forced-colors: active) {
+      form:focus-within,
+      input:focus {
+        outline: 2px solid Highlight;
+      }
+    }
     textarea {
+      display: block;
       width: 100%;
       border: 0;
-      resize: vertical;
+      resize: none;
+      field-sizing: content;
+      max-height: 14em;
+      margin-bottom: 8px;
       min-height: 74px;
       padding: 3px;
       background: transparent;
