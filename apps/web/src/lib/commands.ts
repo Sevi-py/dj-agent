@@ -148,6 +148,8 @@ function coalesceKeyFor(c: Command): string | undefined {
 export function describeCommand(c: Command): string {
   const D = 'deck' in c ? c.deck.toUpperCase() : ''
   switch (c.type) {
+    case 'auto_mix': return c.outro ? 'Mix at outro' : 'Mix on the next bar'
+    case 'cancel_mix': return 'Cancel mix'
     case 'load': return `Load “${trackTitle(c.track_id)}” → ${D}`
     case 'eject': return `Eject ${D}`
     case 'play': return `Play ${D}`

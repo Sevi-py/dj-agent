@@ -88,6 +88,7 @@ export class MockEngine {
     master_deck: 'a',
     quantize: true,
     ramps: [],
+    mix: null,
     scheduled: [],
     audio_ok: true,
     audio_device: 'Mock Output (48 kHz)',
@@ -286,6 +287,8 @@ export class MockEngine {
   apply(cmd: Command): CommandResult {
     const s = this.state
     switch (cmd.type) {
+      case 'auto_mix':
+      case 'cancel_mix': return { ok: false, error: 'Mixing needs live playback.' }
       case 'load': {
         if (!this.loadNow(cmd.deck, cmd.track_id)) return { ok: false, error: 'unknown track' }
         this.log('info', `Loaded "${this.deck(cmd.deck).track?.title}" on deck ${cmd.deck.toUpperCase()}`)

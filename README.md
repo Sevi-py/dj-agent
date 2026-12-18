@@ -4,7 +4,7 @@
 
 A two-deck virtual DJ setup with a real-time audio engine in Rust and a TanStack web UI.
 Every control goes through one typed command API, so an AI agent can play the same decks
-a human does. The agent itself is not built yet.
+a human does. Auto DJ plans and performs transitions locally in the audio engine.
 
 - **Engine** (`crates/dj-core`): key lock, 3-band kill EQ, filter, beat-synced echo, loops, hot cues,
   beat jump, tempo + phase sync, stems, parameter ramps and beat-accurate scheduled commands.
@@ -30,6 +30,22 @@ If audio crackles while the machine is busy, add `--features realtime` (on Linux
 
 For frontend work, keep the server running and use `bun run dev` in `apps/web` (port 5173).
 
+### Auto DJ
+
+Load a song on each deck, raise both channel faders and play one song. Open **Auto DJ**
+and choose **Mix now** for the next bar or **At outro** to wait until near the end.
+Leave the incoming deck at its initial position for automatic intro selection, or
+move it to a preferred cue. Auto DJ snaps that position to the nearest beat.
+
+The local planner uses tempo, Camelot key, audio energy and available stems to choose
+a bass swap, filter sweep, vocal relay, echo drop or tempo bridge. On load it measures
+the first sustained attack and the end of audible music relative to the song’s own
+level. A tempo bridge shifts the outgoing tempo over eight beats, filters the lows
+and carries an echo across the incoming attack. The new song runs at its native tempo. The panel shows the plan and
+countdown. **Cancel mix** returns the incoming song to its previous position.
+After a handoff, the new master keeps its matched tempo. Load another song on the
+paused deck to set up the next transition.
+
 ### Stem separation
 
 ```bash
@@ -50,7 +66,7 @@ See [docs/STEMS.md](docs/STEMS.md).
 | `DJ_ALLOWED_ORIGINS` | | Extra web origins that may control the engine, comma-separated |
 | `DJ_COLAB_GPU` | `T4` | More stem options in [docs/STEMS.md](docs/STEMS.md) |
 
-Sound comes out of the machine running the server. The UI can be hosted elsewhere and pointed at it with
+Click **Listen here** to hear the live master mix in your browser. **Mute here** stops only that browser’s stream. The server also plays through its own output device, which you can mute independently. The UI can be hosted elsewhere and pointed at it with
 `VITE_API_URL`; a Tauri app would bundle both.
 
 ## Test
@@ -65,4 +81,4 @@ many milliseconds each section is off the beatgrid.
 
 ## Docs
 
-[API](docs/API.md) · [Adding the AI agent](docs/AGENT.md) · [Stems](docs/STEMS.md)
+[API](docs/API.md) · [Auto DJ and agent controls](docs/AGENT.md) · [Stems](docs/STEMS.md)

@@ -1,14 +1,14 @@
-import { AlertTriangle, AudioLines, Check, CircleHelp, Cpu, Loader2, Magnet, PanelRight, Speaker } from 'lucide-react'
+import { ListenButton } from './listen-button'
+import { AlertTriangle, AudioLines, Check, CircleHelp, Loader2, Magnet, PanelRight } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { LevelMeter } from '@/components/ui/level-meter'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Tooltip } from '@/components/ui/tooltip'
 import { sendCommand } from '@/lib/commands'
-import { API_BASE, MOCK_MODE } from '@/lib/config'
+import { MOCK_MODE } from '@/lib/config'
 import { connection } from '@/lib/connection'
-import { useJobs, useStemBackend, useTracks } from '@/lib/queries'
+import { useJobs, useTracks } from '@/lib/queries'
 import { engineStore, getDeck, useEngine } from '@/lib/store'
 import { useUi } from '@/lib/ui-store'
 import { cn } from '@/lib/utils'
@@ -16,6 +16,7 @@ import { cn } from '@/lib/utils'
 const readMaster = () => engineStore.getState().state?.master_level ?? null
 
 export function TopBar() {
+  const mixing = useEngine((s) => !!s.state?.mix)
   const toggleAgent = useUi((s) => s.toggleAgentPanel)
   const agentOpen = useUi((s) => s.agentPanelOpen)
   const setShortcuts = useUi((s) => s.setShortcutsOpen)
@@ -32,7 +33,7 @@ export function TopBar() {
       </div>
       <div className="mx-1 h-6 w-px bg-line-2" />
       <ConnectionStatus />
-      <AudioStatus />
+      {!MOCK_MODE && <ListenButton />}
       <div className="mx-1 h-6 w-px bg-line-2" />
       <MasterSection />
       <div className="ml-auto flex items-center gap-2">
@@ -43,9 +44,9 @@ export function TopBar() {
             <CircleHelp className="size-4" />
           </Button>
         </Tooltip>
-        <Tooltip content={agentOpen ? 'Hide agent panel' : 'Show agent panel'}>
-          <Button variant="ghost" size="icon-sm" onClick={toggleAgent} aria-label="Toggle agent panel" className={cn(agentOpen && 'text-fg')}>
-            <PanelRight className="size-4" />
+        <Tooltip content={agentOpen ? 'Hide Auto DJ' : 'Show Auto DJ'}>
+          <Button variant="outline" size="sm" onClick={toggleAgent} aria-label="Toggle Auto DJ" className={cn((agentOpen || mixing) && 'border-master/50 text-master')}>
+            <PanelRight className="size-4" /> {mixing ? 'Mixing…' : 'Auto DJ'}
           </Button>
         </Tooltip>
       </div>
@@ -62,16 +63,15 @@ function ConnectionStatus() {
     const t = window.setInterval(() => force((n) => n + 1), 500)
     return () => window.clearInterval(t)
   }, [status])
-  const target = API_BASE || window.location.host
   const secs = reconnectAt ? Math.max(0, Math.ceil((reconnectAt - Date.now()) / 1000)) : 0
   const meta = {
     open: { dot: 'bg-ok shadow-[0_0_8px_var(--color-ok)]', text: 'Connected', cls: 'text-ok' },
-    mock: { dot: 'bg-master shadow-[0_0_8px_var(--color-master)]', text: 'Mock engine', cls: 'text-master' },
+    mock: { dot: 'bg-master shadow-[0_0_8px_var(--color-master)]', text: 'Demo mode', cls: 'text-master' },
     connecting: { dot: 'bg-warn animate-pulse', text: 'Connecting…', cls: 'text-warn' },
     closed: { dot: 'bg-danger', text: `Offline · retry ${secs}s`, cls: 'text-danger' },
   }[status]
   return (
-    <Tooltip content={MOCK_MODE ? 'Running against the in-browser mock engine (?mock=1)' : `Engine WebSocket at ${target}/api/ws`}>
+    <Tooltip content={MOCK_MODE ? 'Demo mode has no live playback' : 'Reconnect to playback'}>
       <button
         type="button"
         onClick={() => connection.retryNow()}
@@ -80,20 +80,6 @@ function ConnectionStatus() {
         <span className={cn('size-1.5 rounded-full', meta.dot)} />
         {meta.text}
       </button>
-    </Tooltip>
-  )
-}
-
-function AudioStatus() {
-  const ok = useEngine((s) => s.state?.audio_ok ?? null)
-  const device = useEngine((s) => s.state?.audio_device ?? null)
-  if (ok === null) return null
-  return (
-    <Tooltip content={ok ? `Audio output: ${device ?? 'default device'}` : 'Audio output unavailable'}>
-      <div className={cn('flex max-w-56 items-center gap-1.5 text-[11px]', ok ? 'text-muted' : 'text-danger')}>
-        {ok ? <Speaker className="size-3.5 shrink-0" /> : <AlertTriangle className="size-3.5 shrink-0" />}
-        <span className="truncate">{ok ? (device ?? 'Audio OK') : 'No audio device'}</span>
-      </div>
     </Tooltip>
   )
 }
@@ -148,7 +134,6 @@ function QuantizeToggle() {
 function JobsIndicator() {
   const { data: jobs } = useJobs()
   const { data: tracks } = useTracks()
-  const backend = useStemBackend()
   const active = (jobs ?? []).filter((j) => j.status === 'queued' || j.status === 'running')
   const failed = (jobs ?? []).filter((j) => j.status === 'failed')
   const sorted = [...(jobs ?? [])].sort((a, b) => b.id - a.id).slice(0, 12)
@@ -166,22 +151,7 @@ function JobsIndicator() {
       <PopoverContent className="w-96 p-0">
         <div className="flex items-center justify-between border-b border-line px-3 py-2">
           <span className="text-xs font-semibold">Stem separation jobs</span>
-          {backend.data && (
-            <span className="flex items-center gap-1 text-[10px] text-muted">
-              <Cpu className="size-3" /> {backend.data.gpu}
-            </span>
-          )}
         </div>
-        {backend.data && (
-          <div className="flex flex-wrap gap-1 border-b border-line px-3 py-1.5 text-[10px] text-faint">
-            <Badge variant={backend.data.colab_installed ? 'ok' : 'warn'}>
-              {backend.data.colab_installed ? `Colab ${backend.data.colab_version ?? ''}` : 'Colab not installed'}
-            </Badge>
-            <Badge>{backend.data.session ? `session ${backend.data.session}` : 'no session'}</Badge>
-            <Badge>vocals: {backend.data.vocal_model}</Badge>
-            <Badge>drums: {backend.data.drum_model}</Badge>
-          </div>
-        )}
         <div className="scrollbar-thin max-h-80 overflow-auto p-1.5">
           {sorted.length === 0 && <div className="px-2 py-6 text-center text-xs text-faint">No jobs yet. Use “Separate stems” on a track.</div>}
           {sorted.map((j) => (
@@ -211,7 +181,7 @@ function JobsIndicator() {
                 </div>
                 <span className="w-8 text-right font-mono text-[10px] text-muted tabular">{Math.round(j.progress * 100)}%</span>
               </div>
-              <div className="mt-0.5 truncate text-[10px] text-faint">{j.error ?? j.stage}</div>
+              <div className="mt-0.5 truncate text-[10px] text-faint">{j.error ? 'Couldn’t separate this track. Try again.' : j.status === 'running' ? 'Preparing stems…' : null}</div>
             </div>
           ))}
         </div>

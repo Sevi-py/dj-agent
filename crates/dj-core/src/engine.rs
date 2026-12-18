@@ -11,6 +11,8 @@ use crate::protocol::{
     ScheduledInfo, Stem, Trigger, HOT_CUE_SLOTS,
 };
 
+mod mix;
+
 const BLOCK: usize = 64;
 
 struct Ramp {
@@ -45,6 +47,8 @@ pub enum EngineEvent {
 }
 
 pub struct Engine {
+    monitor: Option<Vec<Frame>>,
+    mix: Option<mix::Mix>,
     sr: u32,
     clock: u64,
     decks: [Deck; 2],
@@ -68,6 +72,8 @@ impl Engine {
         // ~8 ms smoothing time constant per block.
         let smooth_coeff = 1.0 - (-(BLOCK as f32) / (0.008 * sample_rate as f32)).exp();
         Self {
+            monitor: None,
+            mix: None,
             sr: sample_rate,
             clock: 0,
             decks: [Deck::new(DeckId::A, sample_rate), Deck::new(DeckId::B, sample_rate)],
@@ -110,6 +116,7 @@ impl Engine {
     // ------------------------------------------------------------------ loading
 
     pub fn set_loading(&mut self, deck: DeckId, loading: bool) {
+        if loading { self.cancel_mix(); }
         self.deck_mut(deck).loading = loading;
     }
 
@@ -122,6 +129,7 @@ impl Engine {
         audio: Arc<TrackBuffers>,
         stems: Option<Arc<StemBuffers>>,
     ) -> (Option<Arc<TrackBuffers>>, Option<Arc<StemBuffers>>) {
+        self.cancel_mix();
         let d = self.deck_mut(deck);
         let old = (d.audio.take(), d.stems.take());
         d.load(track, audio, stems);
@@ -337,8 +345,18 @@ impl Engine {
     }
 
     fn apply_inner(&mut self, cmd: Command) -> Result<CommandResult, CommandResult> {
+        match &cmd {
+            Command::AutoMix { outro } => return self.plan_mix(*outro),
+            Command::CancelMix => { self.cancel_mix(); return Ok(CommandResult::ok()); }
+            Command::SetParam { param: Param::MasterVolume, .. }
+            | Command::Ramp { param: Param::MasterVolume, .. }
+            | Command::Schedule { .. } | Command::Unschedule { .. }
+            | Command::SetQuantize { .. } => {}
+            _ => self.cancel_mix(),
+        }
         let q = self.quantize;
         match cmd {
+            Command::AutoMix { .. } | Command::CancelMix => unreachable!(),
             Command::Load { .. } => {
                 return Err(CommandResult::err("load must go through the controller"));
             }
@@ -683,6 +701,7 @@ impl Engine {
         while done < out.len() {
             let n = BLOCK.min(out.len() - done);
             self.process_control();
+            self.advance_mix();
 
             let xf = self.crossfader.step(self.smooth_coeff);
             let xf_gain = |x: f32, deck: DeckId| -> f32 {
@@ -713,6 +732,17 @@ impl Engine {
             done += n;
             self.clock += n as u64;
         }
+        if let Some(buf) = &mut self.monitor {
+            if buf.len() + out.len() > buf.capacity() {
+                buf.clear();
+            }
+            buf.extend_from_slice(&out[out.len().saturating_sub(buf.capacity())..]);
+        }
+    }
+
+    // Swap preallocated buffers so the render thread never waits for a listener.
+    pub fn swap_monitor(&mut self, next: Option<Vec<Frame>>) -> Option<Vec<Frame>> {
+        std::mem::replace(&mut self.monitor, next)
     }
 
     // ------------------------------------------------------------------ state
@@ -745,6 +775,7 @@ impl Engine {
             .collect();
         let decks = self.decks.iter().map(|d| d.state()).collect();
         EngineState {
+            mix: self.mix_info(),
             clock: self.clock as f64 / self.sr as f64,
             sample_rate: self.sr,
             decks,

@@ -1,6 +1,16 @@
-# Adding the AI agent
+# Auto DJ and agent controls
 
-The agent is not built yet. These are the pieces it can plug into.
+Send `{"type":"auto_mix","outro":false}` with both decks loaded and exactly one playing.
+Set `outro` to true to wait for the outgoing song’s ending. Exit active loops and
+finish channel automation first. The engine executes one transition per request.
+
+While armed or mixing, `state.mix` gives the outgoing deck (`from`), `style`, duration
+in `beats`, countdown in beats (`starts_in`) and fractional `progress`. Otherwise it
+is null. Send `{"type":"cancel_mix"}` to restore the previous cue and mixer settings.
+Deck and mixer commands take over automatically. Master volume can be changed
+without interrupting a transition.
+
+## Building additional controls
 
 **Act.** `App::execute(Command)` in `crates/dj-server/src/app.rs` is the only way anything changes, for the UI
 and the agent alike. Over the network that is `POST /api/command`, `/api/commands` (a list, in order) or the

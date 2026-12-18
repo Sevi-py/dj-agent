@@ -368,3 +368,148 @@ fn renders_much_faster_than_real_time() {
         assert!(load < 0.25, "load {load}");
     }
 }
+
+#[test]
+fn auto_mix_waits_for_bar_swaps_bass_and_hands_over() {
+    let mut e = Engine::new(SR);
+    load(&mut e, A, 120.0, 0.0, |_| 0.05);
+    load(&mut e, B, 124.0, 0.1, |_| 0.2);
+    ok(&mut e, Command::Play { deck: A });
+    run(&mut e, 0.5);
+    ok(&mut e, Command::AutoMix { outro: false });
+    let plan = e.peek().mix.unwrap();
+    assert!(matches!(plan.style, MixStyle::BassSwap));
+    assert_eq!(plan.starts_in, 3.0);
+    run(&mut e, 1.4);
+    assert!(!e.deck(B).playing);
+    run(&mut e, 1.0);
+    assert!(e.deck(B).playing);
+    assert!((e.deck(B).effective_bpm()-120.0).abs()<0.001);
+    assert!(e.peek().decks[1].eq.low < -25.0);
+    run(&mut e, 4.0);
+    assert!(e.peek().decks[0].eq.low < -25.0);
+    assert_eq!(e.peek().decks[1].eq.low, 0.0);
+    run(&mut e, 3.3);
+    let s = e.peek();
+    assert!(s.mix.is_none() && !s.decks[0].playing && s.decks[1].playing);
+    assert_eq!(s.master_deck, Some(B));
+    assert_eq!(s.crossfader, 1.0);
+    assert_eq!(s.decks[0].eq.low, 0.0);
+}
+
+#[test]
+fn auto_mix_outro_and_cancel_restore_cue_and_channel_settings() {
+    let mut e = Engine::new(SR);
+    assert!(!e.apply(Command::AutoMix { outro: true }).ok);
+    load(&mut e, A, 120.0, 0.0, |_| 0.1);
+    load(&mut e, B, 120.0, 0.0, |_| 0.1);
+    ok(&mut e, Command::Seek { deck: A, position: 5.0 });
+    ok(&mut e, Command::SetParam { param: Param::Filter { deck: A }, value: 0.1 });
+    ok(&mut e, Command::Play { deck: B });
+    ok(&mut e, Command::AutoMix { outro: true });
+    assert!(e.peek().mix.unwrap().starts_in > 200.0);
+    ok(&mut e, Command::CancelMix);
+    ok(&mut e, Command::AutoMix { outro: false });
+    run(&mut e, 1.0);
+    assert!(e.peek().decks[0].filter < 0.0);
+    ok(&mut e, Command::CancelMix);
+    run(&mut e, 0.1);
+    let s = e.peek();
+    assert!(s.mix.is_none() && !s.decks[0].playing && s.decks[1].playing);
+    assert_eq!(s.decks[0].position, 5.0);
+    assert_eq!(s.decks[0].filter, 0.1);
+    assert_eq!(s.crossfader, 0.0);
+}
+
+#[test]
+fn distant_tempos_echo_out_in_reverse_direction() {
+    let mut e = Engine::new(SR);
+    load(&mut e, A, 100.0, 0.0, |_| 0.1);
+    load(&mut e, B, 120.0, 0.0, |_| 0.1);
+    ok(&mut e, Command::Seek { deck: B, position: 117.0 });
+    ok(&mut e, Command::Play { deck: B });
+    ok(&mut e, Command::AutoMix { outro: true });
+    assert!(matches!(e.peek().mix.unwrap().style, MixStyle::EchoDrop));
+    run(&mut e, 2.2);
+    assert!(e.peek().decks[1].echo.wet > 0.2);
+    assert!(!e.deck(A).playing);
+    run(&mut e, 0.9);
+    assert_eq!(e.peek().crossfader, -1.0);
+    assert_eq!(e.peek().decks[1].echo.wet, 0.0);
+    assert_eq!(e.deck(A).tempo, 0.0);
+    assert!(e.deck(A).playing && !e.deck(B).playing);
+}
+
+#[test]
+fn auto_mix_avoids_silent_bars_and_preserves_manual_takeover() {
+    let mut e = Engine::new(SR);
+    load(&mut e, A, 120.0, 0.0, |t| if t < 112.0 { 0.1 } else { 0.0 });
+    load(&mut e, B, 120.0, 0.125, |t| if t < 4.125 { 0.0 } else { 0.1 });
+    ok(&mut e, Command::Play { deck: A });
+    ok(&mut e, Command::AutoMix { outro: true });
+    // The blend finishes exactly at the start of the silent tail.
+    assert_eq!(e.peek().mix.unwrap().starts_in, 208.0);
+    ok(&mut e, Command::CancelMix);
+    ok(&mut e, Command::AutoMix { outro: false });
+    run(&mut e, 0.5);
+    assert!((e.peek().decks[1].position - 4.625).abs() < 0.01);
+    ok(&mut e, Command::SetParam { param: Param::Crossfader, value: -0.5 });
+    run(&mut e, 0.1);
+    let s = e.peek();
+    assert!(s.mix.is_none() && !s.decks[1].playing);
+    assert_eq!(s.decks[1].position, 0.125);
+    assert_eq!(s.crossfader, -0.5);
+}
+
+#[test]
+fn auto_mix_relays_vocals_and_restores_levels() {
+    let mut e = Engine::new(SR);
+    for deck in [A, B] {
+        load(&mut e, deck, 120.0, 0.0, |_| 0.12);
+        let stem = || pcm(12.0, |_| 0.04);
+        let buffers = StemBuffers { stems: [stem(), stem(), stem()], gain: 1.0 };
+        assert!(e.install_stems(deck, &format!("{deck:?}"), Arc::new(buffers)));
+    }
+    ok(&mut e, Command::Play { deck: A });
+    ok(&mut e, Command::AutoMix { outro: false });
+    assert!(matches!(e.peek().mix.unwrap().style, MixStyle::VocalRelay));
+    run(&mut e, 1.0);
+    assert_eq!(e.peek().decks[1].stems.vocals, 0.0);
+    run(&mut e, 5.0);
+    assert_eq!(e.peek().decks[0].stems.vocals, 0.0);
+    assert_eq!(e.peek().decks[1].stems.vocals, 1.0);
+    run(&mut e, 2.1);
+    assert_eq!(e.peek().decks[0].stems.vocals, 1.0);
+}
+
+#[test]
+fn tempo_bridge_finds_a_late_kick_after_a_quiet_pickup() {
+    let mut e = Engine::new(SR);
+    load(&mut e, A, 145.0, 0.0, |_| 0.2);
+    load(&mut e, B, 120.0, 1.71, |t| {
+        if t < 0.05 || t >= 21.20 { 0.2 } else { 0.02 }
+    });
+    ok(&mut e, Command::Play { deck: A });
+    ok(&mut e, Command::AutoMix { outro: false });
+    let plan = e.peek().mix.unwrap();
+    assert!(matches!(plan.style, MixStyle::TempoBridge));
+    assert!((plan.cue_seconds - 21.2).abs() < 0.01);
+    run(&mut e, 2.0);
+    assert!((120.0..140.0).contains(&e.deck(A).effective_bpm()));
+    assert!(!e.deck(B).playing);
+    let output = run(&mut e, 2.3);
+    assert!(e.deck(B).playing && !e.deck(A).playing);
+    assert_eq!(e.deck(A).tempo, 0.0);
+    assert_eq!(e.deck(B).tempo, 0.0);
+    assert!(output.last().unwrap().abs() > 0.1);
+}
+
+#[test]
+fn auto_mix_rejects_a_silent_destination() {
+    let mut e = Engine::new(SR);
+    load(&mut e, A, 125.0, 0.0, |_| 0.15);
+    load(&mut e, B, 120.0, 0.0, |_| 0.0);
+    ok(&mut e, Command::Play { deck: A });
+    assert!(!e.apply(Command::AutoMix { outro: true }).ok);
+    assert!(e.peek().mix.is_none() && e.deck(A).playing);
+}

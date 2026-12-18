@@ -61,6 +61,7 @@ pub fn router(app: Arc<App>, web_dist: Option<PathBuf>) -> Router {
         .route("/stems/backend", get(stem_backend))
         .route("/stems/stop", post(stop_stems))
         .route("/ws", get(ws))
+        .route("/audio", get(audio))
         .layer(CompressionLayer::new())
         .layer(middleware::from_fn(guard_origin))
         .layer(cors)
@@ -173,6 +174,27 @@ async fn stop_stems(State(app): State<Arc<App>>) -> Result<Json<serde_json::Valu
 }
 
 // ---------------------------------------------------------------- websocket
+
+async fn audio(State(app): State<Arc<App>>, upgrade: WebSocketUpgrade) -> Response {
+    upgrade.on_upgrade(move |mut socket| async move {
+        let mut feed = app.audio.subscribe();
+        loop {
+            tokio::select! {
+                incoming = socket.recv() => match incoming {
+                    Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
+                    _ => break,
+                },
+                packet = feed.recv() => match packet {
+                    Ok(bytes) => {
+                        if socket.send(Message::Binary(bytes)).await.is_err() { break; }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(_) => break,
+                }
+            }
+        }
+    })
+}
 
 async fn ws(State(app): State<Arc<App>>, upgrade: WebSocketUpgrade) -> Response {
     upgrade.on_upgrade(move |socket| client(app, socket))

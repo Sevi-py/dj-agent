@@ -1,5 +1,6 @@
-import { Bot, ChevronRight, Keyboard, MousePointer2, Send, Server, Sparkles, Trash2 } from 'lucide-react'
+import { Bot, ChevronRight, Keyboard, MousePointer2, Server, Sparkles, Trash2 } from 'lucide-react'
 import { useEffect, useRef } from 'react'
+import { sendCommand } from '@/lib/commands'
 import { Button } from '@/components/ui/button'
 import { clearActivity, useEngine, type ActivityEntry, type ActivitySource } from '@/lib/store'
 import { useUi } from '@/lib/ui-store'
@@ -12,10 +13,6 @@ const SOURCE_ICON: Record<ActivitySource, typeof Bot> = {
   engine: Server,
 }
 
-/**
- * Right-hand side panel. For now a live activity log (everything sent through `sendCommand`
- * plus engine `log` messages); the AI agent chat will live in this slot later.
- */
 export function AgentPanel() {
   const open = useUi((s) => s.agentPanelOpen)
   const toggle = useUi((s) => s.toggleAgentPanel)
@@ -24,37 +21,78 @@ export function AgentPanel() {
     <aside className="flex w-[300px] shrink-0 flex-col border-l border-line bg-panel/60 2xl:w-[340px]">
       <div className="flex h-10 items-center justify-between border-b border-line px-3">
         <div className="flex items-center gap-2 text-xs font-semibold">
-          <Sparkles className="size-3.5 text-master" /> Agent
-          <span className="rounded bg-master/15 px-1.5 py-px text-[9px] font-semibold text-master">SOON</span>
+          <Sparkles className="size-3.5 text-master" /> Auto DJ
         </div>
         <Button variant="ghost" size="icon-xs" onClick={toggle} aria-label="Collapse agent panel">
           <ChevronRight className="size-3.5" />
         </Button>
       </div>
-      <div className="border-b border-line p-3">
-        <div className="rounded-lg border border-dashed border-line-2 bg-black/20 p-3 text-[11px] leading-relaxed text-muted">
-          The DJ agent will appear here and drive the decks through the same command stream you see below.
-        </div>
-      </div>
+      <MixControls />
       <ActivityLog className="min-h-0 flex-1" />
-      <div className="border-t border-line p-2">
-        <div className="flex items-center gap-1.5 rounded-md border border-line-2 bg-black/30 px-2 opacity-60">
-          <input disabled placeholder="Ask the agent to mix…" className="h-8 flex-1 bg-transparent text-xs placeholder:text-faint focus:outline-none" />
-          <Send className="size-3.5 text-faint" />
-        </div>
-      </div>
     </aside>
   )
 }
 
+const styles = {
+  bass_swap: ['Bass swap', 'Layer the rhythms, then swap basslines at the midpoint.'],
+  vocal_relay: ['Vocal relay', 'Keep the first vocal over the new groove, then hand off the lead.'],
+  tempo_bridge: ['Tempo bridge', 'Shift the beat over two bars, then let the echo ring into the next song.'],
+  echo_drop: ['Echo drop', 'Sweep the lows away and echo into a quick cut.'],
+  filter_sweep: ['Filter sweep', 'Open up the new track as the old one thins out.'],
+}
+
+function MixControls() {
+  const state = useEngine((s) => s.state)
+  const live = useEngine((s) => s.connection === 'open')
+  const mix = state?.mix
+  const decks = state?.decks ?? []
+  const next = decks.find((d) => !d.playing)
+  const hint = !live || !state ? 'Connect to live playback to mix.'
+    : decks.some((d) => !d.track || d.loading) ? 'Load a song on each deck.'
+    : decks.filter((d) => d.playing).length !== 1 ? 'Play one song and leave the other paused at its starting point.'
+    : decks.some((d) => d.loop_state?.active) ? 'Exit the loop to mix.'
+    : state.ramps.some((r) => r.param.kind !== 'master_volume') ? 'Wait for the current fade to finish.'
+    : decks.some((d) => d.volume === 0) ? 'Raise both channel faders.'
+    : null
+  const start = (outro: boolean) => void sendCommand({ type: 'auto_mix', outro }, { source: 'agent' })
+  return (
+    <div className="space-y-2 border-b border-line p-3 text-[11px] leading-relaxed text-muted">
+      {mix ? (
+        <>
+          <div className="flex items-center justify-between font-semibold text-master">
+            <span>{styles[mix.style][0]} · {mix.from === 'a' ? 'A → B' : 'B → A'}</span>
+            <span className="tabular">{mix.starts_in > 0 ? `In ${Math.ceil(mix.starts_in)} beats` : `${Math.round(mix.progress * 100)}%`}</span>
+          </div>
+          <div className="h-1 overflow-hidden rounded-full bg-master/15">
+            <div className="h-full bg-master" style={{ width: `${mix.progress * 100}%` }} />
+          </div>
+          <p>{styles[mix.style][1]}</p>
+          <p className="tabular text-fg">Entry at {Math.floor(mix.cue_seconds / 60)}:{(mix.cue_seconds % 60).toFixed(2).padStart(5, '0')} · {Math.round(mix.beats)} beats</p>
+          <Button className="w-full" onClick={() => void sendCommand({ type: 'cancel_mix' }, { source: 'agent' })}>Cancel mix</Button>
+        </>
+      ) : (
+        <>
+          <p className="truncate font-semibold text-fg">{hint ? 'Set up a transition' : `Next · ${next?.track?.title}`}</p>
+          <p>{hint ?? 'Auto DJ skips quiet intros and picks a transition to suit both songs. Start on the next bar or wait for the outro.'}</p>
+          <div className="grid grid-cols-2 gap-2">
+            <Button disabled={!!hint} className="border-master/40 bg-master/15 text-master" onClick={() => start(false)}>Mix now</Button>
+            <Button disabled={!!hint} onClick={() => start(true)}>At outro</Button>
+          </div>
+        </>
+      )}
+    </div>
+  )
+}
+
 function ActivityLog({ className }: { className?: string }) {
-  const activity = useEngine((s) => s.activity)
+  const entries = useEngine((s) => s.activity)
+  const activity = entries.filter((entry) => entry.kind === 'command')
   const scroller = useRef<HTMLDivElement>(null)
   const stick = useRef(true)
   useEffect(() => {
     const el = scroller.current
     if (el && stick.current) el.scrollTop = el.scrollHeight
-  }, [activity])
+  }, [entries])
   return (
     <div className={cn('flex flex-col', className)}>
       <div className="flex items-center justify-between px-3 pt-2 pb-1">
@@ -71,7 +109,7 @@ function ActivityLog({ className }: { className?: string }) {
         }}
         className="scrollbar-thin flex-1 overflow-auto px-2 pb-2"
       >
-        {activity.length === 0 && <div className="px-1 py-4 text-center text-[11px] text-faint">Commands and engine events will show up here.</div>}
+        {activity.length === 0 && <div className="px-1 py-4 text-center text-[11px] text-faint">Your deck moves will appear here.</div>}
         {activity.map((e) => (
           <ActivityRow key={e.id} entry={e} />
         ))}
@@ -94,7 +132,7 @@ function ActivityRow({ entry: e }: { entry: ActivityEntry }) {
       <div className="min-w-0 flex-1">
         <span className={cn('break-words', e.level === 'error' ? 'text-danger' : e.kind === 'log' ? 'text-muted' : 'text-fg/90')}>{e.text}</span>
         {e.count > 1 && <span className="ml-1 rounded bg-raised-2 px-1 font-mono text-[9px] text-muted">×{e.count}</span>}
-        {e.error && <div className="text-[10px] text-danger/80">{e.error}</div>}
+        {e.error && <div className="text-[10px] text-danger/80">{e.command?.type === 'auto_mix' ? 'Couldn’t start the mix. Check that both songs have enough time left.' : 'Couldn’t complete that action.'}</div>}
       </div>
       <span className="shrink-0 font-mono text-[9px] text-faint tabular">{time}</span>
     </div>

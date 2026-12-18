@@ -163,6 +163,9 @@ pub enum Trigger {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Command {
+    /// Mix the playing deck into the cued deck, on the next bar or near the end.
+    AutoMix { outro: bool },
+    CancelMix,
     /// Load a library track onto a deck (stops the deck).
     Load { deck: DeckId, track_id: String },
     /// Unload the deck.
@@ -256,6 +259,7 @@ pub enum Command {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Default)]
 pub struct EngineState {
+    pub mix: Option<MixInfo>,
     /// Monotonic engine clock in seconds (audio frames rendered / sample rate).
     pub clock: f64,
     pub sample_rate: u32,
@@ -388,4 +392,24 @@ impl CommandResult {
     pub fn err(msg: impl Into<String>) -> Self {
         Self { ok: false, error: Some(msg.into()), scheduled_id: None }
     }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MixStyle {
+    BassSwap,
+    VocalRelay,
+    EchoDrop,
+    TempoBridge,
+    FilterSweep,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+pub struct MixInfo {
+    pub from: DeckId,
+    pub style: MixStyle,
+    pub beats: f64,
+    pub starts_in: f64,
+    pub cue_seconds: f64,
+    pub progress: f32,
 }

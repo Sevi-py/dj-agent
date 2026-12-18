@@ -32,6 +32,8 @@ export type Trigger =
   | { at: 'after'; delay: Duration }
 
 export type Command =
+  | { type: 'auto_mix'; outro: boolean }
+  | { type: 'cancel_mix' }
   | { type: 'load'; deck: DeckId; track_id: string }
   | { type: 'eject'; deck: DeckId }
   | { type: 'play'; deck: DeckId }
@@ -125,6 +127,14 @@ export interface ScheduledInfo {
 }
 
 export interface EngineState {
+  mix: {
+    from: DeckId
+    style: 'bass_swap' | 'vocal_relay' | 'echo_drop' | 'tempo_bridge' | 'filter_sweep'
+    beats: number
+    cue_seconds: number
+    starts_in: number
+    progress: number
+  } | null
   clock: number
   sample_rate: number
   decks: DeckState[] // [a, b]

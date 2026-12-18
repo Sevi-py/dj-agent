@@ -23,6 +23,7 @@ const MAX_JOBS: usize = 50;
 
 pub struct App {
     pub engine: SharedEngine,
+    pub audio: broadcast::Sender<axum::body::Bytes>,
     pub library: Arc<Library>,
     pub stems: Arc<StemService>,
     /// Pre-serialized `ServerMessage`s fanned out to every WebSocket client.
@@ -44,6 +45,7 @@ impl App {
         let workers = std::thread::available_parallelism().map(|n| n.get() / 2).unwrap_or(2).clamp(1, 4);
         Arc::new(Self {
             engine,
+            audio: broadcast::channel(4).0,
             library,
             stems,
             tx,
@@ -86,12 +88,30 @@ impl App {
     pub async fn run_ticker(self: Arc<Self>) {
         let mut tick = tokio::time::interval(Duration::from_micros(1_000_000 / STATE_HZ));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let capacity = self.engine.lock().sample_rate() as usize / 5;
+        let mut spare = Vec::with_capacity(capacity);
         loop {
             tick.tick().await;
-            let (state, events) = {
+            let listening = self.audio.receiver_count() > 0;
+            let next = listening.then(|| std::mem::take(&mut spare));
+            let (state, events, frames) = {
                 let mut e = self.engine.lock();
-                (e.snapshot(), e.drain_events())
+                (e.snapshot(), e.drain_events(), e.swap_monitor(next))
             };
+            if let Some(mut buf) = frames {
+                if listening && !buf.is_empty() {
+                    let mut packet = Vec::with_capacity(4 + buf.len() * 4);
+                    packet.extend_from_slice(&state.sample_rate.to_le_bytes());
+                    for sample in buf.iter().flatten() {
+                        packet.extend_from_slice(&((sample * 32767.0) as i16).to_le_bytes());
+                    }
+                    let _ = self.audio.send(packet.into());
+                }
+                buf.clear();
+                spare = buf;
+            } else if listening {
+                spare = Vec::with_capacity(capacity);
+            }
             self.send(&ServerMessage::State { state });
             for ev in events {
                 match ev {
