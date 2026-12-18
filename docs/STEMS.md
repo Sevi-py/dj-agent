@@ -39,8 +39,8 @@ as the track when the DJ engine decodes it, so its beatgrid fits them. If a stem
 three are turned down by the same amount (`gain` in `stems.json`), which keeps their balance.
 
 Separation always costs a little quality, so the deck plays the original file while all three stems
-are at 100%. Turning any stem down blends over to the stems within 20 ms, and returning all of them to
-100% blends back to the original. This happens in the engine, so it works the same for the UI, the API,
+are at 100%. Turning any stem down blends over to the stems in 20 ms (up to about 60 ms while key lock
+is stretching the track), and returning all of them to 100% blends back to the original. This happens in the engine, so it works the same for the UI, the API,
 ramps and scheduled commands.
 
 Results are in `<data>/stems/<track_id>/`: `vocals`, `drums` and `inst` as `.ogg` or `.flac`, plus
