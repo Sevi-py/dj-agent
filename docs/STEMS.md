@@ -46,6 +46,52 @@ ramps and scheduled commands.
 Results are in `<data>/stems/<track_id>/`: `vocals`, `drums` and `inst` as `.ogg` or `.flac`, plus
 `stems.json` with the models, sample rate, durations and format.
 
+`separate.py` runs the models in mixed precision, which is faster and not audible. On Colab it refuses
+to run without a GPU instead of falling back to the CPU.
+
+## Separating a whole library
+
+`stems/batch.py` separates every track that has no stems yet, several at a time on one GPU. It keeps
+the models loaded and compiles them, which takes a few minutes at the start. After that, an L4 does
+about 8 minutes of music per minute, twice as fast as without compiling, with the same result. The server must be running, because it supplies the track list.
+
+```sh
+python3 stems/batch.py --gpu L4 --workers 3
+```
+
+Songs are uploaded from this machine, which can take hours on a slow uplink. If they are also in
+Google Drive, let the VM read them from there. Songs are matched by name and size, and anything not
+found in the folder is uploaded:
+
+```sh
+colab new -s djagent-batch --gpu L4
+colab drivemount -s djagent-batch /content/drive     # asks for access to your Drive once
+python3 stems/batch.py --session djagent-batch --drive "MyDrive/<folder>"
+```
+
+To also keep the stems in Drive, name a folder there. A separate process on the VM copies each song
+as soon as it is done, to `<folder>/<track_id>/`, with `stems.json` last: if that file is there, the
+song is complete. Failed copies are retried and reported.
+
+```sh
+python3 stems/batch.py --session djagent-batch --drive "MyDrive/<folder>" \
+  --drive-stems "MyDrive/<stems folder>" --fetch-remote "<rclone remote>:<stems folder>"
+```
+
+`--fetch-remote` is optional and needs `rclone` on this machine. The stems are then downloaded from
+Drive, and the VM is stopped once all songs are in Drive with the right size, even if the downloads
+take longer. Songs that already had stems before the run are not copied; use `rclone copy` for those.
+
+If the script was interrupted but the VM is still working, add `--attach` to follow it again without
+restarting the workers.
+
+Finished stems go to `<data>/stems/` one by one, and files the app cannot read are skipped. Start it
+again to continue after an interruption or to retry failed songs. It stops the VM at the end;
+`--keep` leaves it running (and billing). Afterwards, rescan the library so the app lists the stems:
+`curl -X POST localhost:7878/api/library/rescan`.
+
+While it runs, do not use `colab exec` on the same session: a second connection can cut off the first.
+
 ## Cost: when the VM stops
 
 A running VM uses Colab quota or compute units. The server stops it after 15 idle minutes. If the

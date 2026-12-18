@@ -41,6 +41,9 @@ VOCAL_OVERLAP = 2
 DEMUCS_SHIFTS = 2
 # Half precision where torch considers it safe: much faster on a GPU, no audible difference.
 MIXED_PRECISION = True
+# Compile the models: a few minutes of warm-up, then the same result up to twice as fast. Only worth
+# it for many songs in a row, so batch.py turns it on.
+COMPILE = False
 DEMUCS_BAG = 4
 
 # MP4/AAC files carry encoder delay in an edit list. The DJ engine's decoder does not trim it, so
@@ -191,19 +194,34 @@ def free_gpu():
 LOADED = globals().get("LOADED", {})
 
 
+def compile_demucs(model_instance):
+    """audio-separator compiles its roformers itself, but not Demucs."""
+    model_instance._ensure_model_loaded()
+    for model in model_instance.demucs_model_instance.models:
+        blocks = [model.encoder, model.tencoder, model.decoder, model.tdecoder]
+        blocks += [model.crosstransformer.layers, model.crosstransformer.layers_t]
+        for block in blocks:
+            for layer in block:
+                layer.compile()
+
+
 def load_separator(model, model_dir, params):
     import logging
 
     from audio_separator.separator import Separator
 
-    key = json.dumps([model, model_dir, MIXED_PRECISION, params], sort_keys=True)
+    key = json.dumps([model, model_dir, MIXED_PRECISION, COMPILE, params], sort_keys=True)
     if key not in LOADED:
+        if COMPILE and model == VOCAL_MODEL:
+            params = dict(params, use_torch_compile=True)
         separator = Separator(
             log_level=logging.WARNING, model_file_dir=model_dir, output_dir=model_dir, output_format="WAV",
             normalization_threshold=1.0, amplification_threshold=0.0, sample_rate=MODEL_RATE,
             use_soundfile=True, use_autocast=MIXED_PRECISION, **params
         )
         separator.load_model(model_filename=model)
+        if COMPILE and model == DRUM_MODEL:
+            compile_demucs(separator.model_instance)
         LOADED[key] = separator
     return LOADED[key]
 
