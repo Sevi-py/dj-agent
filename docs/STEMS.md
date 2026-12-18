@@ -59,7 +59,8 @@ to run without a GPU instead of falling back to the CPU.
 
 `stems/batch.py` separates every track that has no stems yet, several at a time on one GPU. It keeps
 the models loaded and compiles them, which takes a few minutes at the start. After that, an L4 does
-about 8 minutes of music per minute, twice as fast as without compiling, with the same result. The server must be running, because it supplies the track list.
+about 8 minutes of music per minute, twice as fast as without compiling, with the same result. The
+server must be running, because it supplies the track list.
 
 ```sh
 python3 stems/batch.py --gpu L4 --workers 3

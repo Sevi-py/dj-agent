@@ -2,6 +2,7 @@ import { Download, Eject } from 'lucide-react'
 import { useState, type DragEvent } from 'react'
 import { Button } from '@/components/ui/button'
 import { OverviewWaveform } from '@/components/waveform/overview-waveform'
+import { useElementSize } from '@/hooks/use-element-size'
 import { sendCommand } from '@/lib/commands'
 import { hasTrack, TRACK_MIME } from '@/lib/dnd'
 import type { DeckId } from '@/lib/protocol'
@@ -12,14 +13,19 @@ import { DeckHeader } from './deck-header'
 import { HotCues } from './hot-cues'
 import { JogWheel } from './jog-wheel'
 import { LoopControls } from './loop-controls'
-import { StemsSection } from './stems'
+import { StemFaders, StemsSection } from './stems'
 import { TempoSlider } from './tempo-slider'
 import { SyncControls, TransportButtons } from './transport'
+
+/** Content width from which the stem faders fit beside the transport; narrower decks get the stem row with knobs. */
+const STEM_FADERS_FROM = 416
 
 export function DeckPanel({ deck }: { deck: DeckId }) {
   const [dragOver, setDragOver] = useState(false)
   const loaded = useDeck(deck, (d) => !!d.track, false)
   const mirrored = deck === 'b'
+  const [rowRef, { width }] = useElementSize<HTMLDivElement>()
+  const stemFaders = width >= STEM_FADERS_FROM
 
   const onDragOver = (e: DragEvent) => {
     if (!hasTrack(e.dataTransfer)) return
@@ -62,7 +68,7 @@ export function DeckPanel({ deck }: { deck: DeckId }) {
         </Button>
       </div>
 
-      <div className={cn('flex min-h-0 flex-wrap items-stretch gap-x-3 gap-y-2', mirrored && 'flex-row-reverse')}>
+      <div ref={rowRef} className={cn('flex min-h-0 flex-wrap items-stretch gap-x-3 gap-y-2', mirrored && 'flex-row-reverse')}>
         <TempoSlider deck={deck} className="w-10 shrink-0" />
         <div className="flex shrink-0 flex-col items-center gap-2">
           <JogWheel deck={deck} size={150} />
@@ -72,11 +78,12 @@ export function DeckPanel({ deck }: { deck: DeckId }) {
           <TransportButtons deck={deck} />
           <SyncControls deck={deck} className="w-[92px]" />
         </div>
+        {stemFaders && <StemFaders deck={deck} className="min-w-0 flex-[1_1_98px]" />}
         <LoopControls deck={deck} className="min-w-0 flex-[1_1_190px]" />
       </div>
 
       <HotCues deck={deck} />
-      <StemsSection deck={deck} />
+      {!stemFaders && <StemsSection deck={deck} />}
 
       {dragOver && (
         <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-[10px] bg-deck/10 backdrop-blur-[1px]">
