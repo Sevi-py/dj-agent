@@ -15,4 +15,8 @@ parking_lot.workspace = true
 cpal = "0.18"
 symphonia = { version = "0.6", features = ["all"] }
 rustfft = "6"
-rubato = "*"
+rubato = "5"
+
+[features]
+# Real-time scheduling for the audio thread. On Linux this needs the D-Bus headers.
+realtime = ["cpal/realtime-dbus"]

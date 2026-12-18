@@ -20,6 +20,7 @@ Types live in `crates/dj-core/src/protocol.rs` + `library.rs` and are mirrored i
 | POST | `/api/tracks/{id}/stems` | start stem separation on Colab → `Job` |
 | GET | `/api/jobs` | `Job[]` |
 | GET | `/api/stems/backend` | `StemBackendInfo` |
+| POST | `/api/stems/stop` | stop the Colab GPU session; cancels running stem jobs |
 
 ## WebSocket `/api/ws`
 
@@ -46,3 +47,6 @@ Client → server (`ClientMessage`):
 { "type": "schedule", "trigger": { "at": "next_beat_multiple", "deck": "a", "every": 16 },
   "command": { "type": "play", "deck": "b" }, "label": "drop B on the phrase" }
 ```
+
+Requests from unknown web origins are rejected with 403. Localhost and Tauri are allowed; add others with
+`DJ_ALLOWED_ORIGINS`.

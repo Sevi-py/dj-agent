@@ -121,60 +121,24 @@ pub fn decode_file(path: &Path) -> Result<DecodedAudio> {
     Ok(DecodedAudio { sample_rate, samples: out, title, artist })
 }
 
-/// Resample interleaved stereo audio to `target_rate` (high quality sinc).
+/// Resample interleaved stereo audio to `target_rate` (FFT-based, high quality,
+/// delay-compensated so beatgrids stay aligned).
 pub fn resample(audio: DecodedAudio, target_rate: u32) -> Result<DecodedAudio> {
     if audio.sample_rate == target_rate {
         return Ok(audio);
     }
-    use rubato::{
-        Resampler, SincFixedIn, SincInterpolationParameters, SincInterpolationType, WindowFunction,
-    };
-    let params = SincInterpolationParameters {
-        sinc_len: 128,
-        f_cutoff: 0.95,
-        interpolation: SincInterpolationType::Linear,
-        oversampling_factor: 128,
-        window: WindowFunction::BlackmanHarris2,
-    };
-    let ratio = target_rate as f64 / audio.sample_rate as f64;
-    let chunk = 8192;
-    let mut resampler = SincFixedIn::<f32>::new(ratio, 1.0, params, chunk, 2)?;
+    use rubato::audioadapter_buffers::direct::InterleavedSlice;
+    use rubato::{Fft, FixedSync, Resampler};
 
     let frames = audio.frames();
-    let mut left = Vec::with_capacity(frames);
-    let mut right = Vec::with_capacity(frames);
-    for f in audio.samples.chunks_exact(2) {
-        left.push(f[0]);
-        right.push(f[1]);
-    }
-
-    let mut out_l = Vec::with_capacity((frames as f64 * ratio) as usize + chunk);
-    let mut out_r = Vec::with_capacity(out_l.capacity());
-    let mut pos = 0;
-    while pos + chunk <= frames {
-        let res = resampler.process(&[&left[pos..pos + chunk], &right[pos..pos + chunk]], None)?;
-        out_l.extend_from_slice(&res[0]);
-        out_r.extend_from_slice(&res[1]);
-        pos += chunk;
-    }
-    if pos < frames {
-        let res = resampler
-            .process_partial(Some(&[&left[pos..], &right[pos..]]), None)?;
-        out_l.extend_from_slice(&res[0]);
-        out_r.extend_from_slice(&res[1]);
-    }
-    // Flush the filter delay.
-    let res = resampler.process_partial::<&[f32]>(None, None)?;
-    out_l.extend_from_slice(&res[0]);
-    out_r.extend_from_slice(&res[1]);
-
-    // Compensate the resampler delay so beatgrids stay aligned.
-    let delay = resampler.output_delay();
-    let expected = (frames as f64 * ratio).round() as usize;
-    let mut samples = Vec::with_capacity(expected * 2);
-    for i in delay..(delay + expected).min(out_l.len()) {
-        samples.push(out_l[i]);
-        samples.push(out_r[i]);
-    }
-    Ok(DecodedAudio { sample_rate: target_rate, samples, title: audio.title, artist: audio.artist })
+    let mut resampler =
+        Fft::<f32>::new(audio.sample_rate as usize, target_rate as usize, 4096, 2, FixedSync::Both)?;
+    let input = InterleavedSlice::new(&audio.samples[..], 2, frames)?;
+    let output = resampler.process_all(&input, frames, None)?;
+    Ok(DecodedAudio {
+        sample_rate: target_rate,
+        samples: output.take_data(),
+        title: audio.title,
+        artist: audio.artist,
+    })
 }

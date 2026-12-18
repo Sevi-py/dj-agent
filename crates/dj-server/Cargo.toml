@@ -3,6 +3,25 @@ name = "dj-server"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "HTTP/WebSocket control server for the DJ engine: library, analysis cache, stem separation jobs."
+
+[[bin]]
+name = "dj-server"
+path = "src/main.rs"
 
 [dependencies]
 dj-core = { path = "../dj-core" }
+serde.workspace = true
+serde_json.workspace = true
+schemars.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+parking_lot.workspace = true
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tokio = { version = "1", features = ["full"] }
+axum = { version = "0.8", features = ["ws", "multipart"] }
+tower-http = { version = "0.6", features = ["cors", "compression-gzip", "fs", "trace"] }
+futures-util = "0.3"
+
+[features]
+realtime = ["dj-core/realtime"]

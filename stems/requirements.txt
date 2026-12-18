@@ -1,0 +1,6 @@
+# Installed on the Colab VM (and by `uv run` for the local backend).
+# Colab already ships a CUDA build of torch, which satisfies audio-separator.
+# Pinned because separate.py hooks the progress bars of this version.
+audio-separator[gpu]==0.49.1
+soundfile>=0.13
+soxr>=0.3

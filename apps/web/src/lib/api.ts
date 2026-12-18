@@ -1,0 +1,74 @@
+// HTTP client for the engine. In mock mode every call is served by the in-browser mock engine.
+
+import { apiUrl, MOCK_MODE } from './config'
+import { mockStemBackend, mockWaveform } from './mock/data'
+import { mockEngine } from './mock/engine'
+import type { Command, CommandResult, Job, StemBackendInfo, Track, Waveform } from './protocol'
+
+export class ApiError extends Error {
+  readonly status: number
+  constructor(status: number, message: string) {
+    super(message)
+    this.status = status
+  }
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(apiUrl(path), init)
+  if (!res.ok) {
+    let msg = `${res.status} ${res.statusText}`
+    try {
+      const text = await res.text()
+      if (text) msg = text
+    } catch {
+      /* ignore */
+    }
+    throw new ApiError(res.status, msg)
+  }
+  return (await res.json()) as T
+}
+
+const json = (body: unknown): RequestInit => ({
+  method: 'POST',
+  headers: { 'content-type': 'application/json' },
+  body: JSON.stringify(body),
+})
+
+const delay = <T>(v: T, ms = 120): Promise<T> => new Promise((r) => setTimeout(() => r(v), ms))
+
+export const api = {
+  tracks(): Promise<Track[]> {
+    if (MOCK_MODE) return delay(mockEngine().getTracks())
+    return request('/api/tracks')
+  },
+  waveform(track: Pick<Track, 'id' | 'duration' | 'bpm' | 'beat_offset'>): Promise<Waveform> {
+    if (MOCK_MODE) return delay(mockWaveform(track), 60)
+    return request(`/api/tracks/${encodeURIComponent(track.id)}/waveform`)
+  },
+  jobs(): Promise<Job[]> {
+    if (MOCK_MODE) return delay(mockEngine().getJobs())
+    return request('/api/jobs')
+  },
+  stemBackend(): Promise<StemBackendInfo> {
+    if (MOCK_MODE) return delay(mockStemBackend)
+    return request('/api/stems/backend')
+  },
+  separateStems(trackId: string): Promise<Job> {
+    if (MOCK_MODE) return delay(mockEngine().separate(trackId))
+    return request(`/api/tracks/${encodeURIComponent(trackId)}/stems`, { method: 'POST' })
+  },
+  upload(files: File[]): Promise<Track[]> {
+    if (MOCK_MODE) return delay(mockEngine().upload(files.map((f) => f.name)), 600)
+    const form = new FormData()
+    for (const f of files) form.append('file', f, f.name)
+    return request('/api/tracks/upload', { method: 'POST', body: form })
+  },
+  rescan(): Promise<Track[]> {
+    if (MOCK_MODE) return delay(mockEngine().getTracks(), 400)
+    return request('/api/library/rescan', { method: 'POST' })
+  },
+  command(cmd: Command): Promise<CommandResult> {
+    if (MOCK_MODE) return Promise.resolve(mockEngine().apply(cmd))
+    return request('/api/command', json(cmd))
+  },
+}

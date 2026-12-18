@@ -17,6 +17,9 @@ dist/
 .tanstack/
 *.local
 
+# Python
+__pycache__/
+
 # Misc
 .env
 .DS_Store
